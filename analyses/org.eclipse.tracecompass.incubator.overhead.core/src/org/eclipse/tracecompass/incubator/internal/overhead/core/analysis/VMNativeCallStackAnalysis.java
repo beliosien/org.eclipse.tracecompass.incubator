@@ -3,10 +3,8 @@ package org.eclipse.tracecompass.incubator.internal.overhead.core.analysis;
 
 import java.util.Collections;
 import java.util.Objects;
-//import java.util.Set;
 
 import org.eclipse.jdt.annotation.NonNull;
-import org.eclipse.jdt.annotation.Nullable;
 import org.eclipse.tracecompass.analysis.profiling.core.instrumented.InstrumentedCallStackAnalysis;
 import org.eclipse.tracecompass.tmf.core.analysis.IAnalysisModule;
 import org.eclipse.tracecompass.tmf.core.analysis.requirements.TmfAbstractAnalysisRequirement;
@@ -16,18 +14,15 @@ import org.eclipse.tracecompass.tmf.core.trace.ITmfTrace;
 import org.eclipse.tracecompass.tmf.core.trace.experiment.TmfExperiment;
 
 /**
- * Not sure yet
  *
- * @author Your Name
+ *
+ * @author Francois Belias
  */
 public class VMNativeCallStackAnalysis extends InstrumentedCallStackAnalysis {
     /**
      * ID of this analysis
      */
     public static final String ID = "org.eclipse.tracecompass.incubator.overhead.core.analysis.vm.native.callstack"; //$NON-NLS-1$
-
-    // private @Nullable Set<TmfAbstractAnalysisRequirement> fAnalysisRequirements = null;
-
 
     @Override
     public boolean setTrace(ITmfTrace trace) throws TmfAnalysisException {

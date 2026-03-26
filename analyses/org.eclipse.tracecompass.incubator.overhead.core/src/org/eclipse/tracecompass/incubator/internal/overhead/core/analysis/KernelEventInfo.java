@@ -1,7 +1,13 @@
 package org.eclipse.tracecompass.incubator.internal.overhead.core.analysis;
 
 
+/**
+ *
+ */
 public class KernelEventInfo {
+    /**
+     *
+     */
     public final String name;
     public final long timestamp;
     public final int pid;
@@ -23,6 +29,7 @@ public class KernelEventInfo {
      * @param vcpuid
      * @param exitReason
      */
+    @SuppressWarnings("javadoc")
     public KernelEventInfo(String name, long timestamp, int pid, int tid, String processName,
             TraceType source, int cpuid, int vcpuid, String exitReason) {
         this.name = name;

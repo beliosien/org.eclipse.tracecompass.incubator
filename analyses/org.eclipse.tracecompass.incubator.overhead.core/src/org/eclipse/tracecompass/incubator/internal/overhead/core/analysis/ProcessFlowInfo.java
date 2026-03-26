@@ -16,7 +16,7 @@ import java.util.Set;
  * Flow analysis of a specific thread in a process. Tracks the complete execution
  * flow including guest events, VM transitions, and host events for virtualized systems.
  *
- * @author philippe
+ * @author Francois Belias
  */
 public class ProcessFlowInfo {
     final String phase;

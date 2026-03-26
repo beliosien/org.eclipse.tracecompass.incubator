@@ -6,7 +6,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
-import java.util.Stack;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -24,7 +23,7 @@ import org.eclipse.tracecompass.tmf.core.trace.ITmfTrace;
  * provider for VM Native CallStack analysis - structures native flow for flame graph
  * Based on LttngUstCallStackProvider pattern
  *
- * @author philippe
+ * @author Francois Belias
  */
 
 public class VMNativeCallStackStateProvider extends CallStackStateProvider {
@@ -53,10 +52,6 @@ public class VMNativeCallStackStateProvider extends CallStackStateProvider {
 
     // Tracking state of the vm
     private VMExecutionState vmState = new VMExecutionState();
-
-
-    // Track ponctual events
-    private Stack<PendingEvent> pendingPunctualEvents = new Stack<>();
 
     // Detect automatically which process flow to build
     private EnvironmentType environmentType = null;
@@ -124,13 +119,13 @@ public class VMNativeCallStackStateProvider extends CallStackStateProvider {
             return threadName;
         }
 
-        // NEW: For events in our process tree, show individual threads
+        // For events in our process tree, show individual threads
         // but they'll be grouped under the same process name
         Integer pid = getIntField(event, PID);
         if (pid != null && nativeStart != null && processTree.isInTree(pid)) {
             long tid = getThreadId(event);
 
-            // Optional: Label parent vs child
+            // Label parent vs child
             if (pid == nativeStart.pid) {
                 return getProcessName(event) + "-" + Long.toString(tid); //$NON-NLS-1$
             }
@@ -146,7 +141,6 @@ public class VMNativeCallStackStateProvider extends CallStackStateProvider {
     @Override
     public @Nullable ITmfStateValue functionEntry(@NonNull ITmfEvent event) {
         String eventName = event.getName();
-        //long timestamp = event.getTimestamp().toNanos();
 
         if (isSystemCallEntry(eventName)) {
             // System call entry - push syscall name
@@ -167,14 +161,6 @@ public class VMNativeCallStackStateProvider extends CallStackStateProvider {
         }
 
         // remove the handling of punctual event for now
-        /*else if (isPunctualEvent(eventName)) {
-            // Traiter les événements ponctuels
-            Integer pid = getIntField(event, PID);
-            pendingPunctualEvents.push(new PendingEvent(eventName, timestamp, pid));
-            return TmfStateValue.newValueString(eventName);
-
-        }*/
-
         return null;
     }
 
@@ -196,43 +182,13 @@ public class VMNativeCallStackStateProvider extends CallStackStateProvider {
         return null;
     }
 
-    /*private void closePendingPunctualEvent(ITmfEvent event) {
-        PendingEvent pendingEvent = null;
-
-        if (!pendingPunctualEvents.empty()) {
-            pendingEvent = pendingPunctualEvents.pop();
-        }
-
-        Integer pid = getIntField(event, PID);
-
-        if (pendingEvent != null && pid != null && pid.equals(pendingEvent.pid)) {
-
-            long currentTimestamp = event.getTimestamp().toNanos();
-            long duration = currentTimestamp - pendingEvent.startTimestamp;
-
-
-            // Durée minimale pour assurer la visibilité
-            long minDuration = 1000; // 1µs
-            long effectiveDuration = Math.max(duration, minDuration);
-
-            ITmfStateSystemBuilder ss = checkNotNull(getStateSystemBuilder());
-
-            int quark = ss.getQuarkAbsoluteAndAdd(PROCESSES, processName, threadName, CallStackAnalysis.CALL_STACK);
-
-
-            long closeTimestamp = pendingEvent.startTimestamp + effectiveDuration;
-
-            ss.popAttribute(closeTimestamp, quark);
-        }
-    }*/
-
     private void processHypervisorEvent(@NonNull ITmfEvent event) {
         // we will treat entry/exit as punctual event because we want to see them and the
         // events in between
         String eventName = event.getName();
         long timestamp = event.getTimestamp().toNanos();
         Integer vcpuid = getIntField(event, VCPUID);
-        Integer pid = getIntField(event, PID);
+        getIntField(event, PID);
 
         if (vcpuid == null || vcpuid != this.vmState.getCurrentVirtualCpu()) {
             return;
@@ -255,23 +211,7 @@ public class VMNativeCallStackStateProvider extends CallStackStateProvider {
 
         int callStackQuark = ss.getQuarkRelativeAndAdd(threadQuark, CallStackAnalysis.CALL_STACK);
         ss.pushAttribute(timestamp, eventName, callStackQuark);
-
-        pendingPunctualEvents.push(new PendingEvent(eventName, timestamp, pid));
     }
-
-    // for now i will remove the processing of punctual events too much bugs
-    /*private static boolean isPunctualEvent(String eventName) {
-        return !isSystemCall(eventName) && !isInterrupt(eventName);
-    }*/
-
-    /*private static boolean isSystemCall(String eventName) {
-        return eventName.startsWith("syscall_"); //$NON-NLS-1$
-    }
-
-    private static boolean isInterrupt(String eventName) {
-        return eventName.contains("irq_handler_") || eventName.contains("softirq_"); //$NON-NLS-1$ //$NON-NLS-2$
-
-    }*/
 
     // Helper methods for event classification
     private static boolean isWorkloadMarker(ITmfEvent event) {
@@ -302,7 +242,7 @@ public class VMNativeCallStackStateProvider extends CallStackStateProvider {
 
         if (beginNative) {
             Integer vcpuid = getIntField(event, CPUID);
-            nativeStart = new SyncPoint("workload_start", timestamp,  //$NON-NLS-1$
+            nativeStart = new SyncPoint(timestamp,  //$NON-NLS-1$
                     pid != null ? pid : -1,  tid,
                             processName);
 
@@ -314,7 +254,7 @@ public class VMNativeCallStackStateProvider extends CallStackStateProvider {
             beginNative = false;
             this.vmState.enterGuest(vcpuid != null ? vcpuid : -1);
         } else {
-            nativeEnd = new SyncPoint("workload_end", timestamp,  //$NON-NLS-1$
+            nativeEnd = new SyncPoint(timestamp,  //$NON-NLS-1$
                     pid != null ? pid : -1, tid,
                     processName);
         }
@@ -415,7 +355,6 @@ public class VMNativeCallStackStateProvider extends CallStackStateProvider {
         }
     }
 
-    // temp fix this code need some refactoring
     private static String getProcessName_(ITmfEvent event) {
 
         Object commField = event.getContent().getField(PROCESS_NAME);
@@ -472,11 +411,6 @@ public class VMNativeCallStackStateProvider extends CallStackStateProvider {
                 trackCloneEvent(event);
             }
 
-            // First you close pending punctual event if necessary
-            //closePendingPunctualEvent(event);
-
-            // And then you decide if the next event is worth considering
-
             Integer pid = getIntField(event, PID);
             long timestamp = event.getTimestamp().toNanos();
 
@@ -528,8 +462,6 @@ public class VMNativeCallStackStateProvider extends CallStackStateProvider {
 
          // Always track clone events to build the tree
             trackCloneEvent(event);
-
-            //closePendingPunctualEvent(event);
 
             Integer pid = getIntField(event, PID);
             long timestamp = event.getTimestamp().toNanos();
@@ -588,18 +520,9 @@ public class VMNativeCallStackStateProvider extends CallStackStateProvider {
 
             if (parentPid != null && childPid != null && childPid > 0) {
 
-                // NEW: Only register if parent is already in our tree
+                // Only register if parent is already in our tree
                 if (processTree.isInTree(parentPid)) {
                     processTree.registerClone(parentPid, childPid);
-
-                    // Debug logging (optional)
-                    System.out.println(String.format(
-                        "[ProcessTree] Clone tracked: %d -> %d (tree size: %d)", //$NON-NLS-1$
-                        parentPid, childPid, processTree.getAllPids().size()
-                    ));
-                } else {
-                    // Debug: See what we're ignoring
-                    // System.out.println("[ProcessTree] Ignored clone from PID " + parentPid);
                 }
             }
         }
@@ -607,31 +530,16 @@ public class VMNativeCallStackStateProvider extends CallStackStateProvider {
 
 
     private static class SyncPoint {
-        final String eventType;
         final long timestamp;
         final int pid;
         final String procName;
         final long tid;
 
-        SyncPoint(String eventType, long timestamp, int pid, long tid, String procName) {
-            this.eventType = eventType;
+        SyncPoint(long timestamp, int pid, long tid, String procName) {
             this.timestamp = timestamp;
             this.pid = pid;
             this.tid = tid;
             this.procName = procName;
-        }
-    }
-
-
-    private static class PendingEvent {
-        String eventName;
-        long startTimestamp;
-        Integer pid;
-
-        PendingEvent(String eventName, long startTimestamp, Integer pid) {
-            this.eventName = eventName;
-            this.startTimestamp = startTimestamp;
-            this.pid = pid;
         }
     }
 
@@ -641,7 +549,6 @@ public class VMNativeCallStackStateProvider extends CallStackStateProvider {
     private static class VMExecutionState {
         private boolean inGuest = false;
         private long lastExitTimestamp = -1;
-        private int lastExitCpuId = -1;
         private int currentVirtualCpu = -1;
 
         void enterGuest(int vcpuid) {
@@ -655,21 +562,11 @@ public class VMNativeCallStackStateProvider extends CallStackStateProvider {
             this.currentVirtualCpu = cpuid;
         }
 
-        boolean isInGuest() {
-            return this.inGuest;
-        }
 
         boolean isInHypervisorOverhead() {
             return !inGuest && this.lastExitTimestamp != -1;
         }
 
-        long getLastExitTimestamp() {
-            return lastExitTimestamp;
-        }
-
-        int getLastExitCpuId() {
-            return lastExitCpuId;
-        }
 
         int getCurrentVirtualCpu() {
             return this.currentVirtualCpu;
@@ -731,27 +628,6 @@ public class VMNativeCallStackStateProvider extends CallStackStateProvider {
             }
 
             return isDescendant(parent, ancestorPid);
-        }
-
-        /**
-         * Get all PIDs in the tree (for debugging)
-         */
-        Set<Integer> getAllPids() {
-            Set<Integer> allPids = new HashSet<>();
-            if (rootPid != -1) {
-                collectAllPids(rootPid, allPids);
-            }
-            return allPids;
-        }
-
-        private void collectAllPids(int pid, Set<Integer> result) {
-            result.add(pid);
-            Set<Integer> children = parentToChildren.get(pid);
-            if (children != null) {
-                for (int child : children) {
-                    collectAllPids(child, result);
-                }
-            }
         }
     }
 }

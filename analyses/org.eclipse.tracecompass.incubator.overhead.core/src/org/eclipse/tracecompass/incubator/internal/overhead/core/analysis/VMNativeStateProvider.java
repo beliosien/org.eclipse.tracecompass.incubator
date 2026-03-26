@@ -1,7 +1,6 @@
 package org.eclipse.tracecompass.incubator.internal.overhead.core.analysis;
 
 import java.util.*;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -19,7 +18,6 @@ import org.eclipse.tracecompass.tmf.core.trace.experiment.TmfExperiment;
  * @author Francois Belias
  *
  */
-// TODO A LOT of cleaning in this class
 public class VMNativeStateProvider extends AbstractTmfStateProvider{
     private static final int VERSION = 1;
     private static final String ID = "org.eclipse.tracecompass.incubator.vm.state.provider"; //$NON-NLS-1$
@@ -34,8 +32,6 @@ public class VMNativeStateProvider extends AbstractTmfStateProvider{
     public static final String PERFORMANCE_DELTA = "PerformanceDelta"; //$NON-NLS-1$
 
     private final static Map<String, TraceContext> traceContexts = new HashMap<>();
-    //private final static List<SyncPoint> syncPoints = new ArrayList<>();
-    private final AtomicLong eventCounter = new AtomicLong(0);
 
     private static final String WORKLOAD_UST_PROVIDER = "workload_provider"; //$NON-NLS-1$
 
@@ -110,19 +106,9 @@ public class VMNativeStateProvider extends AbstractTmfStateProvider{
             return;
         }
 
-        long eventCount = eventCounter.incrementAndGet();
-        if (eventCount % 10000 == 0) {
-            // Progress update every 10k events (optionnel)
-        }
-
         try {
             String traceName = event.getTrace().getName();
-            //TraceContext context = traceContexts.get(traceName);
             TraceType source = determineTraceType(traceName);
-
-            /*if (context == null) {
-                return;
-            }*/
 
             long ts = event.getTimestamp().toNanos();
 
@@ -288,14 +274,14 @@ public class VMNativeStateProvider extends AbstractTmfStateProvider{
                     this.nativeStart = new SyncPoint("workload_start", timestamp, //$NON-NLS-1$
                             source, 0,
                             pid != null ? pid : -1, procName);
-                    //syncPoints.add(syncPoint);
+
                     this.begin_native = false;
 
                 } else {
                     this.nativeEnd = new SyncPoint("workload_end", timestamp, //$NON-NLS-1$
                             source, 0,
                             pid != null ? pid : -1, procName);
-                    //syncPoints.add(syncPoint);
+
                     String phase = "workload"; //$NON-NLS-1$
                     flows.computeIfAbsent(source, t -> new HashMap<>())
                             .computeIfAbsent(pid, p -> new ProcessFlowInfo(phase, procName));
@@ -481,8 +467,6 @@ public class VMNativeStateProvider extends AbstractTmfStateProvider{
         if (hostEvent.cpuid == this.vmState.getLastExitCpuId()) {
             return true;
         }
-
-        // TODO maybe there is more events
 
         return false;
     }

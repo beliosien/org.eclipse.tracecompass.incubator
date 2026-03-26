@@ -22,6 +22,8 @@ import org.eclipse.tracecompass.tmf.core.trace.ITmfTrace;
  * State provider for the KVM exit analysis module.
  * This provider processes KVM exit events from a trace and updates the state system
  * with information about KVM exits per CPU.
+ *
+ * @author Francois Belias
  */
 public class KvmExitStateProvider extends AbstractTmfStateProvider {
 

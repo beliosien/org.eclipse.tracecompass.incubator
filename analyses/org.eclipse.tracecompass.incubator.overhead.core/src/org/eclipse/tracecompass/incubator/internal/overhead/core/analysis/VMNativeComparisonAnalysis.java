@@ -9,10 +9,9 @@ import org.eclipse.tracecompass.tmf.core.trace.experiment.TmfExperiment;
 /**
  * Analysis module for correlating VM vs Native execution traces
  *
- * This analysis handle three trace types:
+ * This analysis handle two trace types:
  * 1. Native system trace (kernel + user)
- * 2. VM host trace (host kernel events)
- * 3. VM guest trace (guest kernel + user events)
+ * 2. VM guest trace (guest kernel + user events)
  *
  * @author Francois Belias
  */
