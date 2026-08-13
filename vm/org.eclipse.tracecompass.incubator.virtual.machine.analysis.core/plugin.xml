@@ -57,7 +57,11 @@
             analysis_module="org.eclipse.tracecompass.incubator.internal.virtual.machine.analysis.core.flow.analysis.KvmExitAnalysisModule"
             automatic="false"
             id="org.eclipse.tracecompass.incubator.internal.virtual.machine.analysis.core.flow.analysis.state.system.module"
+<<<<<<< HEAD
             name="KVM Exit analysis">
+=======
+            name="Exit analysis">
+>>>>>>> master
          <tracetype
                applies="true"
                class="org.eclipse.tracecompass.tmf.core.trace.TmfTrace">
@@ -66,13 +70,18 @@
       <module
             analysis_module="org.eclipse.tracecompass.incubator.internal.virtual.machine.analysis.core.flow.analysis.VMNativeCallStackAnalysis"
             applies_experiment="true"
+<<<<<<< HEAD
             automatic="true"
+=======
+            automatic="false"
+>>>>>>> master
             id="org.eclipse.tracecompass.incubator.internal.virtual.machine.analysis.core.flow.analysis.vm.native.callstack"
             name="VM Native CallStack">
          <tracetype
                class="org.eclipse.tracecompass.analysis.os.linux.core.trace.IKernelTrace">
          </tracetype>
       </module>
+<<<<<<< HEAD
       <module
             analysis_module="org.eclipse.tracecompass.incubator.internal.virtual.machine.analysis.core.flow.analysis.HostOverheadCallStackAnalysis"
             applies_experiment="true"
@@ -83,6 +92,8 @@
                class="org.eclipse.tracecompass.analysis.os.linux.core.trace.IKernelTrace">
          </tracetype>
       </module>
+=======
+>>>>>>> master
    </extension>
    <extension
          point="org.eclipse.tracecompass.tmf.core.dataprovider">

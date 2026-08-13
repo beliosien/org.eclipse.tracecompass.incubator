@@ -11,6 +11,7 @@
 package org.eclipse.tracecompass.incubator.internal.virtual.machine.analysis.core.flow.analysis;
 
 
+
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Objects;

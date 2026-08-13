@@ -327,6 +327,7 @@ public class VMNativeCallStackStateProvider extends CallStackStateProvider {
      */
     private static boolean isInterruptEntry(String eventName) {
         return eventName.contains(fLayout.eventIrqHandlerEntry()) || eventName.contains(fLayout.eventSoftIrqEntry());
+
     }
 
     /**
@@ -568,6 +569,7 @@ public class VMNativeCallStackStateProvider extends CallStackStateProvider {
         }
 
         Integer pid = getIntField(event, fLayout.contextVPid());
+
         if (pid != null && fStart != null && fProcessTree.isInTree(pid)) {
             return fStart.procName;
         }
