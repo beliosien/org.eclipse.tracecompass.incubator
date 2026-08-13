@@ -326,7 +326,7 @@ public class VMNativeCallStackStateProvider extends CallStackStateProvider {
      * @return True if the event represents an interrupt entry
      */
     private static boolean isInterruptEntry(String eventName) {
-        return eventName.contains(fLayout.eventIrqEntry()) || eventName.contains(fLayout.eventSoftIrqEntry());
+        return eventName.contains(fLayout.eventIrqHandlerEntry()) || eventName.contains(fLayout.eventSoftIrqEntry());
     }
 
     /**
@@ -336,7 +336,7 @@ public class VMNativeCallStackStateProvider extends CallStackStateProvider {
      * @return True if the event represents an interrupt exit
      */
     private static boolean isInterruptExit(String eventName) {
-        return eventName.contains(fLayout.eventIrqExit()) || eventName.contains(fLayout.eventSoftIrqExit());
+        return eventName.contains(fLayout.eventIrqHandlerExit()) || eventName.contains(fLayout.eventSoftIrqExit());
     }
 
     /**
@@ -567,7 +567,7 @@ public class VMNativeCallStackStateProvider extends CallStackStateProvider {
             return fProcessName;
         }
 
-        Integer pid = getIntField(event, fLayout.contextVcpuid());
+        Integer pid = getIntField(event, fLayout.contextVPid());
         if (pid != null && fStart != null && fProcessTree.isInTree(pid)) {
             return fStart.procName;
         }

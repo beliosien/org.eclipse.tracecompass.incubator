@@ -11,9 +11,15 @@
 package org.eclipse.tracecompass.incubator.internal.virtual.machine.analysis.core.flow.analysis;
 
 
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.Objects;
+import java.util.Set;
 
 import org.eclipse.jdt.annotation.NonNull;
+import org.eclipse.tracecompass.tmf.core.analysis.requirements.TmfAbstractAnalysisRequirement;
+import org.eclipse.tracecompass.tmf.core.analysis.requirements.TmfAbstractAnalysisRequirement.PriorityLevel;
+import org.eclipse.tracecompass.tmf.core.analysis.requirements.TmfAnalysisEventRequirement;
 import org.eclipse.tracecompass.tmf.core.statesystem.ITmfStateProvider;
 import org.eclipse.tracecompass.tmf.core.statesystem.TmfStateSystemAnalysisModule;
 
@@ -31,6 +37,9 @@ public class KvmExitAnalysisModule extends TmfStateSystemAnalysisModule {
      */
     public static final @NonNull String ID = "org.eclipse.tracecompass.incubator.internal.virtual.machine.analysis.core.flow.analysis.state.system.module"; //$NON-NLS-1$
 
+    /** Singleton providing VM (e.g., KVM) event layout definitions */
+    private static final VMNativeEventLayout fLayout = VMNativeEventLayout.getInstance();
+
     @Override
     protected @NonNull ITmfStateProvider createStateProvider() {
         return new KvmExitStateProvider(Objects.requireNonNull(getTrace()));
@@ -42,5 +51,15 @@ public class KvmExitAnalysisModule extends TmfStateSystemAnalysisModule {
         return "This analysis tracks KVM exit events by CPU. It shows when a virtual machine " + //$NON-NLS-1$
                 "exits to the hypervisor, which helps identify performance bottlenecks in " + //$NON-NLS-1$
                 "virtualized environments."; //$NON-NLS-1$
+    }
+
+    @Override
+    public @NonNull Iterable<@NonNull TmfAbstractAnalysisRequirement> getAnalysisRequirements() {
+        Set<@NonNull TmfAbstractAnalysisRequirement> requirements = new HashSet<>();
+        requirements.add(new TmfAnalysisEventRequirement(
+            Collections.singleton(fLayout.eventsKVMEntry().iterator().next()),
+            PriorityLevel.MANDATORY
+        ));
+        return requirements;
     }
 }
