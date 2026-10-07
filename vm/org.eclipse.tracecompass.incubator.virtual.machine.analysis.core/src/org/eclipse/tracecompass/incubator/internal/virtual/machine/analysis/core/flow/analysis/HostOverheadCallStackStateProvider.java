@@ -13,7 +13,9 @@ package org.eclipse.tracecompass.incubator.internal.virtual.machine.analysis.cor
 import static org.eclipse.tracecompass.common.core.NonNullUtils.checkNotNull;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -29,53 +31,128 @@ import org.eclipse.tracecompass.tmf.core.event.ITmfEventField;
 import org.eclipse.tracecompass.tmf.core.trace.ITmfTrace;
 
 /**
- * State provider for host-side overhead analysis, now able to run on a
- * fused host+guest experiment and enrich the "guest" frame with the actual
+ * State provider for host-side overhead analysis, running on a fused
+ * host+guest experiment and enriching the "guest" frame with the actual
  * guest-side call stack (active thread, syscalls, irqs).
  *
+ * <h2>What is attributed to an exit</h2>
+ *
+ * The analysis answers: <em>while a given vCPU was outside the guest, what was
+ * the host doing?</em> Everything charged to an exit is work performed
+ * <em>on the vCPU thread itself</em>, which is what makes the call stack a
+ * sound representation: a single thread executes one thing at a time, so its
+ * activity genuinely nests.
+ *
  * <p>
- * Responsibilities are split across dedicated helper classes so this class
- * stays focused on event dispatch:
- * <ul>
- *   <li>{@link TraceRoleResolver} — lazily learns which constituent trace of
- *       the experiment is the host and which is the guest, based on event
- *       semantics (kvm_*, vmsync_*_host/guest), never on trace names.</li>
- *   <li>{@link VcpuGuestCpuMapper} — maps a host vcpu_id to the guest's own
- *       logical CPU number (and back).</li>
- *   <li>{@link GuestCallStackTracker} — maintains the nested guest call
- *       stack (thread / syscall / irq) inside the "guest" frame.</li>
- *   <li>{@link VcpuState} — per-vCPU execution state.</li>
- * </ul>
+ * Three kinds of host-side time are now visible inside an exit frame:
+ * <ol>
+ *   <li>KVM in-kernel handling, via the punctual {@code kvm_*} tracepoints;</li>
+ *   <li>userspace handling performed synchronously on the vCPU thread (the
+ *       {@code KVM_RUN} ioctl returns to QEMU, QEMU emulates, then re-enters),
+ *       visible as host syscalls;</li>
+ *   <li><b>time during which the vCPU thread was not running at all</b> —
+ *       either preempted by the host scheduler or blocked — which is added by
+ *       this version.</li>
+ * </ol>
+ *
+ * <p>
+ * The third case matters because it is pure cost with no work attached: the
+ * guest is stopped, and the host is not even servicing it. It is invisible
+ * from inside the guest and invisible in the KVM tracepoints alone; only the
+ * host scheduler events reveal it.
+ *
+ * <p>
+ * Note what is deliberately <em>not</em> attributed: work done by other
+ * threads of the hypervisor process (iothreads, thread-pool workers). Those
+ * run concurrently with the guest rather than while it is stopped, so charging
+ * their time to an exit would misrepresent the cost of virtualisation.
  *
  * <p>
  * Structure built for each vCPU:
  *
  * <pre>
  * Processes
- *   └─ vCPU-N
- *        └─ vCPU-N-[tid]
- *             └─ CallStack
- *                  └─ kvm_exit (EXIT_REASON_xxx)   ← outer frame
- *                  │    └─ syscall_entry_xxx        ← inner frames (host)
- *                  └─ guest                          ← time in the VM
- *                       └─ <guest thread>             ← via guest sched_switch
- *                            └─ <guest syscall/irq>    ← nested guest activity
+ *   +- vCPU-N
+ *        +- vCPU-N-[tid]
+ *             +- CallStack
+ *                  +- kvm_exit (EXIT_REASON_xxx)   &lt;- outer frame
+ *                  |    +- syscall_entry_xxx        &lt;- inner frames (host)
+ *                  |    +- PREEMPTED / BLOCKED      &lt;- vCPU thread off-CPU
+ *                  +- guest                          &lt;- time in the VM
+ *                       +- &lt;guest thread&gt;             &lt;- via guest sched_switch
+ *                            +- &lt;guest syscall/irq&gt;    &lt;- nested guest activity
  * </pre>
  *
  * @author Francois Belias
  */
 public class HostOverheadCallStackStateProvider extends CallStackStateProvider {
 
-    private static final int VERSION = 3;
+    /**
+     * Version 4: off-CPU time of the vCPU thread during an exit is now tracked
+     * from the host scheduler events. Bumping this invalidates state systems
+     * built by earlier versions.
+     *
+     * Version 5: the other threads of the hypervisor process (iothreads, main
+     * loop, workers) get their own call stacks (syscalls, PREEMPTED/BLOCKED),
+     * recorded next to the vCPUs and never charged to an exit.
+     */
+    private static final int VERSION = 5;
 
     private static final String KVM_EVENT_PREFIX = "kvm_"; //$NON-NLS-1$
     private static final String GUEST_FRAME_NAME = "guest"; //$NON-NLS-1$
 
+    /** Frame pushed when the vCPU thread is taken off-CPU while still runnable. */
+    private static final String PREEMPTED_FRAME_NAME = "PREEMPTED"; //$NON-NLS-1$
+    /** Frame pushed when the vCPU thread goes off-CPU because it blocked. */
+    private static final String BLOCKED_FRAME_NAME = "BLOCKED"; //$NON-NLS-1$
+
+    /*
+     * Scheduler event and field names. These are plain constants rather than
+     * layout accessors because VMNativeEventLayout does not necessarily expose
+     * them; adjust here if the layout of the traces differs (for instance on a
+     * non-LTTng kernel trace).
+     */
+    private static final String SCHED_SWITCH_EVENT = "sched_switch"; //$NON-NLS-1$
+    private static final String FIELD_PREV_TID = "prev_tid"; //$NON-NLS-1$
+    private static final String FIELD_NEXT_TID = "next_tid"; //$NON-NLS-1$
+    private static final String FIELD_PREV_STATE = "prev_state"; //$NON-NLS-1$
+
+    /**
+     * Value of {@code prev_state} meaning the task was still runnable when it
+     * left the CPU, i.e. it was preempted rather than blocked.
+     */
+    private static final long TASK_RUNNING = 0;
+
     private static final VMNativeEventLayout fLayout = VMNativeEventLayout.getInstance();
+
+    /**
+     * Name of the pid context field, derived from the tid one (vtid -> vpid).
+     * Adjust here if the layout names it differently.
+     */
+    private static final String CONTEXT_VPID = fLayout.contextVTid().replace("tid", "pid"); //$NON-NLS-1$ //$NON-NLS-2$
 
     private final Map<Integer, VcpuState> fVcpuStates = new HashMap<>();
     private final TraceRoleResolver fTraceRoles = new TraceRoleResolver(fLayout);
     private final GuestCallStackTracker fGuestTracker = new GuestCallStackTracker(fLayout);
+
+    /**
+     * vCPUs that currently have an off-CPU frame open on their call stack.
+     * Used so the frame is popped exactly once, whether it ends because the
+     * thread was scheduled back in or because the exit ended.
+     */
+    private final Set<Integer> fOffCpuVcpus = new HashSet<>();
+
+    /** Process ids of the hypervisor (learned from the vCPU threads' exits). */
+    private final Set<Long> fVmPids = new HashSet<>();
+
+    /**
+     * Threads of the hypervisor process other than vCPUs (iothreads, main loop,
+     * workers...), by tid, with the name they were first seen under.
+     */
+    private final Map<Long, String> fHelperThreads = new HashMap<>();
+
+    /** Helper threads that currently have an off-CPU frame open. */
+    private final Set<Long> fHelperOffCpu = new HashSet<>();
 
     /**
      * @param trace
@@ -110,13 +187,21 @@ public class HostOverheadCallStackStateProvider extends CallStackStateProvider {
             return resolveVcpu(event) != null;
         }
 
+        if (isHostSchedSwitch(event)) {
+            // Kept whenever it moves a vCPU thread on or off the CPU; the
+            // decision of whether anything is pushed is made in eventHandle().
+            return true;
+        }
+
         if (isSyscallEntry(eventName) || isSyscallExit(eventName)) {
             Integer vcpu = extractVcpuFromProcName(event);
             if (vcpu != null) {
                 VcpuState state = fVcpuStates.get(vcpu);
                 return state != null && state.isInExit();
             }
-            return false;
+            // Other threads of the hypervisor process: always recorded, on
+            // their own call stack (they run concurrently with the guest).
+            return isHypervisorHelperThread(event);
         }
 
         if (fTraceRoles.isGuestTrace(event.getTrace()) && fGuestTracker.isRelevantGuestEvent(eventName)) {
@@ -170,6 +255,11 @@ public class HostOverheadCallStackStateProvider extends CallStackStateProvider {
             return;
         }
 
+        if (isHostSchedSwitch(event)) {
+            handleHostSchedSwitch(event);
+            return;
+        }
+
         if (fTraceRoles.isGuestTrace(event.getTrace()) && fGuestTracker.isRelevantGuestEvent(eventName)) {
             handleGuestActivity(event);
             return;
@@ -181,41 +271,151 @@ public class HostOverheadCallStackStateProvider extends CallStackStateProvider {
             ITmfStateSystemBuilder ss = checkNotNull(getStateSystemBuilder());
             long tid = getThreadId(event);
             closePendingOtherEvent(ss, vcpu, tid, event.getTimestamp().toNanos());
+        } else if (isHypervisorHelperThread(event)) {
+            fHelperThreads.putIfAbsent(getThreadId(event), getProcessNameFromEvent(event));
         }
 
         super.eventHandle(event);
     }
 
-    @Override
-    protected int getProcessId(@NonNull ITmfEvent event) {
-        Integer vcpu = getVcpuForEvent(event);
-        return vcpu != null ? vcpu : UNKNOWN_PID;
-    }
+    // -------------------------------------------------------------------------
+    // Off-CPU time of the vCPU thread during an exit
+    // -------------------------------------------------------------------------
 
-    @Override
-    protected long getThreadId(@NonNull ITmfEvent event) {
-        Integer tid = getIntField(event, fLayout.contextVTid());
-        return tid != null ? tid.longValue() : UNKNOWN_PID;
-    }
+    /**
+     * Handles a host {@code sched_switch}. Two cases matter:
+     * <ul>
+     *   <li>{@code prev_tid} is a vCPU thread currently in exit: it is leaving
+     *       the CPU, so an off-CPU frame is opened. The frame is named
+     *       according to {@code prev_state}: still runnable means the host
+     *       scheduler preempted it, anything else means it blocked.</li>
+     *   <li>{@code next_tid} is a vCPU thread with an open off-CPU frame: it is
+     *       running again, so the frame is closed.</li>
+     * </ul>
+     *
+     * <p>
+     * Because both the frame and everything it may interrupt belong to the same
+     * thread, nesting is well defined: a syscall interrupted by preemption
+     * resumes after it, so the stack stays consistent.
+     */
+    private void handleHostSchedSwitch(@NonNull ITmfEvent event) {
+        long timestamp = event.getTimestamp().toNanos();
+        ITmfStateSystemBuilder ss = checkNotNull(getStateSystemBuilder());
 
-    @Override
-    public @Nullable String getProcessName(@NonNull ITmfEvent event) {
-        Integer vcpu = getVcpuForEvent(event);
-        if (vcpu != null) {
-            return "vCPU-" + vcpu; //$NON-NLS-1$
+        Long prevTid = getLongField(event, FIELD_PREV_TID);
+        Long nextTid = getLongField(event, FIELD_NEXT_TID);
+
+        // A vCPU thread is being scheduled out.
+        if (prevTid != null) {
+            Integer vcpu = findVcpuByHostTid(prevTid.longValue());
+            if (vcpu != null) {
+                VcpuState state = fVcpuStates.get(vcpu);
+                if (state != null && state.isInExit() && !fOffCpuVcpus.contains(vcpu)) {
+                    Long prevState = getLongField(event, FIELD_PREV_STATE);
+                    String frameName = (prevState != null && prevState.longValue() == TASK_RUNNING)
+                            ? PREEMPTED_FRAME_NAME
+                            : BLOCKED_FRAME_NAME;
+                    int callStackQuark = getOrCreateCallStackQuark(ss, vcpu.intValue(), state.getHostTid());
+                    ss.pushAttribute(timestamp, frameName, callStackQuark);
+                    fOffCpuVcpus.add(vcpu);
+                }
+            }
         }
-        return getProcessNameFromEvent(event);
+
+        // A vCPU thread is being scheduled back in.
+        if (nextTid != null) {
+            Integer vcpu = findVcpuByHostTid(nextTid.longValue());
+            if (vcpu != null) {
+                closeOffCpuFrame(ss, vcpu, timestamp);
+            }
+        }
+
+        // Same off-CPU tracking for the other threads of the hypervisor process
+        // (only those already seen in a syscall are known). Not tied to any
+        // exit: these threads run concurrently with the guest.
+        if (prevTid != null) {
+            String name = fHelperThreads.get(prevTid);
+            if (name != null && fHelperOffCpu.add(prevTid)) {
+                Long prevState = getLongField(event, FIELD_PREV_STATE);
+                String frameName = (prevState != null && prevState.longValue() == TASK_RUNNING)
+                        ? PREEMPTED_FRAME_NAME
+                        : BLOCKED_FRAME_NAME;
+                ss.pushAttribute(timestamp, frameName,
+                        getHelperThreadCallStackQuark(ss, prevTid.longValue(), name));
+            }
+        }
+        if (nextTid != null && fHelperOffCpu.remove(nextTid)) {
+            String name = fHelperThreads.get(nextTid);
+            if (name != null) {
+                ss.popAttribute(timestamp,
+                        getHelperThreadCallStackQuark(ss, nextTid.longValue(), name));
+            }
+        }
     }
 
-    @Override
-    public @Nullable String getThreadName(@NonNull ITmfEvent event) {
-        Integer vcpu = getVcpuForEvent(event);
-        long tid = getThreadId(event);
-        if (vcpu != null) {
-            return "vCPU-" + vcpu + "-" + tid; //$NON-NLS-1$ //$NON-NLS-2$
+    /**
+     * Closes the off-CPU frame of a vCPU, if one is open. Safe to call when
+     * none is.
+     */
+    private void closeOffCpuFrame(ITmfStateSystemBuilder ss, Integer vcpu, long timestamp) {
+        if (!fOffCpuVcpus.remove(vcpu)) {
+            return;
         }
-        return getProcessNameFromEvent(event) + "-" + tid; //$NON-NLS-1$
+        VcpuState state = fVcpuStates.get(vcpu);
+        if (state != null) {
+            int callStackQuark = getOrCreateCallStackQuark(ss, vcpu.intValue(), state.getHostTid());
+            ss.popAttribute(timestamp, callStackQuark);
+        }
     }
+
+    /**
+     * @return the vCPU whose host thread has the given tid, or {@code null} if
+     *         the tid does not belong to a known vCPU thread.
+     */
+    private @Nullable Integer findVcpuByHostTid(long tid) {
+        for (Map.Entry<Integer, VcpuState> entry : fVcpuStates.entrySet()) {
+            if (entry.getValue().getHostTid() == tid) {
+                return entry.getKey();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * @return whether the event is a scheduler switch coming from the host
+     *         trace. Guest scheduler events carry the same name and are handled
+     *         by {@link GuestCallStackTracker} instead.
+     */
+    private boolean isHostSchedSwitch(@NonNull ITmfEvent event) {
+        return SCHED_SWITCH_EVENT.equals(event.getName())
+                && !fTraceRoles.isGuestTrace(event.getTrace());
+    }
+
+    /**
+     * @return whether the event comes from a thread of the hypervisor process
+     *         that is not a vCPU thread (iothread, main loop, worker...). It is
+     *         identified from the process id, never from the thread name, so
+     *         it does not depend on the hypervisor, the VM configuration or the
+     *         workload.
+     */
+    private boolean isHypervisorHelperThread(@NonNull ITmfEvent event) {
+        if (extractVcpuFromProcName(event) != null) {
+            return false;
+        }
+        Integer vpid = getIntField(event, CONTEXT_VPID);
+        return vpid != null && fVmPids.contains(Long.valueOf(vpid.longValue()));
+    }
+
+    /** Same layout as the base class: Processes / name / name-tid / CallStack. */
+    private static int getHelperThreadCallStackQuark(ITmfStateSystemBuilder ss, long tid, String name) {
+        int processQuark = ss.getQuarkAbsoluteAndAdd(PROCESSES, name);
+        int threadQuark = ss.getQuarkRelativeAndAdd(processQuark, name + "-" + tid); //$NON-NLS-1$
+        return ss.getQuarkRelativeAndAdd(threadQuark, CallStackAnalysis.CALL_STACK);
+    }
+
+    // -------------------------------------------------------------------------
+    // KVM events
+    // -------------------------------------------------------------------------
 
     /**
      * Handles a kvm_exit or kvm_entry event: push/pop the exit-reason /
@@ -235,7 +435,7 @@ public class HostOverheadCallStackStateProvider extends CallStackStateProvider {
             long tid = getThreadId(event);
             closePendingOtherEvent(ss, vcpu, tid, timestamp);
 
-            int callStackQuark = getOrCreateCallStackQuark(ss, vcpu, tid);
+            int callStackQuark = getOrCreateCallStackQuark(ss, vcpu.intValue(), tid);
             VcpuState state = fVcpuStates.computeIfAbsent(vcpu, VcpuState::new);
             state.setHostTid(tid);
 
@@ -251,6 +451,12 @@ public class HostOverheadCallStackStateProvider extends CallStackStateProvider {
                     ? ExitReasonMap.getExitReasonName(exitReasonInt)
                     : "UNKNOWN_EXIT"; //$NON-NLS-1$
 
+            // A vCPU thread tells us which process is the hypervisor.
+            Integer vpid = getIntField(event, CONTEXT_VPID);
+            if (vpid != null) {
+                fVmPids.add(Long.valueOf(vpid.longValue()));
+            }
+
             state.enterExit(exitReasonStr, timestamp);
             ss.pushAttribute(timestamp, exitReasonStr, callStackQuark);
             state.setFrameOpen(true);
@@ -263,7 +469,12 @@ public class HostOverheadCallStackStateProvider extends CallStackStateProvider {
             long tid = getThreadId(event);
             closePendingOtherEvent(ss, vcpu, tid, timestamp);
 
-            int callStackQuark = getOrCreateCallStackQuark(ss, vcpu, tid);
+            // Defensive: a vCPU cannot re-enter the guest while off-CPU, but if
+            // the trace lost the sched_switch that put it back on, close the
+            // frame here rather than let it leak past the exit.
+            closeOffCpuFrame(ss, vcpu, timestamp);
+
+            int callStackQuark = getOrCreateCallStackQuark(ss, vcpu.intValue(), tid);
             VcpuState state = fVcpuStates.computeIfAbsent(vcpu, VcpuState::new);
             state.setHostTid(tid);
 
@@ -289,7 +500,7 @@ public class HostOverheadCallStackStateProvider extends CallStackStateProvider {
         long tid = getThreadId(event);
         closePendingOtherEvent(ss, vcpu, tid, timestamp);
 
-        int callStackQuark = getOrCreateCallStackQuark(ss, vcpu, tid);
+        int callStackQuark = getOrCreateCallStackQuark(ss, vcpu.intValue(), tid);
         ss.pushAttribute(timestamp, eventName, callStackQuark);
         fVcpuStates.computeIfAbsent(vcpu, VcpuState::new).setPendingOtherEvent(eventName);
     }
@@ -316,14 +527,14 @@ public class HostOverheadCallStackStateProvider extends CallStackStateProvider {
         }
 
         ITmfStateSystemBuilder ss = checkNotNull(getStateSystemBuilder());
-        int callStackQuark = getOrCreateCallStackQuark(ss, vcpu, state.getHostTid());
+        int callStackQuark = getOrCreateCallStackQuark(ss, vcpu.intValue(), state.getHostTid());
         fGuestTracker.handleEvent(ss, callStackQuark, state, event);
     }
 
-    private void closePendingOtherEvent(ITmfStateSystemBuilder ss, int vcpu, long tid, long timestamp) {
+    private void closePendingOtherEvent(ITmfStateSystemBuilder ss, Integer vcpu, long tid, long timestamp) {
         VcpuState state = fVcpuStates.get(vcpu);
         if (state != null && state.getPendingOtherEvent() != null) {
-            int callStackQuark = getOrCreateCallStackQuark(ss, vcpu, tid);
+            int callStackQuark = getOrCreateCallStackQuark(ss, vcpu.intValue(), tid);
             ss.popAttribute(timestamp, callStackQuark);
             state.setPendingOtherEvent(null);
         }
@@ -336,6 +547,45 @@ public class HostOverheadCallStackStateProvider extends CallStackStateProvider {
         int processQuark = ss.getQuarkAbsoluteAndAdd(PROCESSES, processName);
         int threadQuark = ss.getQuarkRelativeAndAdd(processQuark, threadName);
         return ss.getQuarkRelativeAndAdd(threadQuark, CallStackAnalysis.CALL_STACK);
+    }
+
+    // -------------------------------------------------------------------------
+    // Process / thread identification
+    // -------------------------------------------------------------------------
+
+    @Override
+    protected int getProcessId(@NonNull ITmfEvent event) {
+        Integer vcpu = getVcpuForEvent(event);
+        return vcpu != null ? vcpu.intValue() : UNKNOWN_PID;
+    }
+
+    @Override
+    protected long getThreadId(@NonNull ITmfEvent event) {
+        Integer tid = getIntField(event, fLayout.contextVTid());
+        return tid != null ? tid.longValue() : UNKNOWN_PID;
+    }
+
+    @Override
+    public @Nullable String getProcessName(@NonNull ITmfEvent event) {
+        Integer vcpu = getVcpuForEvent(event);
+        if (vcpu != null) {
+            return "vCPU-" + vcpu; //$NON-NLS-1$
+        }
+        // A thread can rename itself (prctl PR_SET_NAME): keep the name it was
+        // first seen under so its call stack is never split in two.
+        String helper = fHelperThreads.get(Long.valueOf(getThreadId(event)));
+        return helper != null ? helper : getProcessNameFromEvent(event);
+    }
+
+    @Override
+    public @Nullable String getThreadName(@NonNull ITmfEvent event) {
+        Integer vcpu = getVcpuForEvent(event);
+        long tid = getThreadId(event);
+        if (vcpu != null) {
+            return "vCPU-" + vcpu + "-" + tid; //$NON-NLS-1$ //$NON-NLS-2$
+        }
+        String helper = fHelperThreads.get(Long.valueOf(tid));
+        return (helper != null ? helper : getProcessNameFromEvent(event)) + "-" + tid; //$NON-NLS-1$
     }
 
     private static @Nullable Integer getVcpuForEvent(@NonNull ITmfEvent event) {
@@ -354,18 +604,19 @@ public class HostOverheadCallStackStateProvider extends CallStackStateProvider {
         return extractVcpuFromProcName(event);
     }
 
+    private static final Pattern VCPU_NAME_PATTERN = Pattern.compile("CPU (\\d+)/KVM"); //$NON-NLS-1$
+
     private static @Nullable Integer extractVcpuFromProcName(@NonNull ITmfEvent event) {
         String procName = getProcessNameFromEvent(event).trim().replaceAll("\"", ""); //$NON-NLS-1$ //$NON-NLS-2$
-        Pattern p = Pattern.compile("CPU (\\d+)/KVM"); //$NON-NLS-1$
-        Matcher m = p.matcher(procName);
+        Matcher m = VCPU_NAME_PATTERN.matcher(procName);
         if (m.find()) {
-            return Integer.parseInt(m.group(1));
+            return Integer.valueOf(m.group(1));
         }
         return null;
     }
 
     // -------------------------------------------------------------------------
-    // Helpers — event classification (host side)
+    // Helpers - event classification (host side)
     // -------------------------------------------------------------------------
 
     private static boolean isVMExit(String eventName) {
@@ -398,12 +649,26 @@ public class HostOverheadCallStackStateProvider extends CallStackStateProvider {
     }
 
     // -------------------------------------------------------------------------
-    // Helpers — field extraction
+    // Helpers - field extraction
     // -------------------------------------------------------------------------
 
     private static @Nullable Integer getIntField(@NonNull ITmfEvent event, @NonNull String fieldName) {
         ITmfEventField content = event.getContent();
         return content.getFieldValue(Integer.class, fieldName);
+    }
+
+    /**
+     * Scheduler tid and state fields may be exposed as Integer or Long
+     * depending on the trace; this reads either.
+     */
+    private static @Nullable Long getLongField(@NonNull ITmfEvent event, @NonNull String fieldName) {
+        ITmfEventField content = event.getContent();
+        Long asLong = content.getFieldValue(Long.class, fieldName);
+        if (asLong != null) {
+            return asLong;
+        }
+        Integer asInt = content.getFieldValue(Integer.class, fieldName);
+        return asInt != null ? Long.valueOf(asInt.longValue()) : null;
     }
 
     private static String getProcessNameFromEvent(@NonNull ITmfEvent event) {

@@ -120,6 +120,7 @@ Java and all Java-based trademarks are trademarks of Oracle Corporation in the U
       <plugin id="io.swagger.core.v3.swagger-models"/>
       <plugin id="jakarta.activation-api" version="1.2.2"/>
       <plugin id="jakarta.annotation-api"/>
+      <plugin id="jakarta.inject.jakarta.inject-api"/>
       <plugin id="jakarta.servlet-api"/>
       <plugin id="jakarta.validation.jakarta.validation-api"/>
       <plugin id="jakarta.ws.rs-api" version="2.1.6"/>
@@ -130,6 +131,7 @@ Java and all Java-based trademarks are trademarks of Oracle Corporation in the U
       <plugin id="javax.inject"/>
       <plugin id="javax.servlet-api"/>
       <plugin id="javax.servlet.jsp-api"/>
+      <plugin id="javax.ws.rs-api"/>
       <plugin id="json"/>
       <plugin id="org.antlr.runtime"/>
       <plugin id="org.aopalliance"/>
@@ -176,6 +178,7 @@ Java and all Java-based trademarks are trademarks of Oracle Corporation in the U
       <plugin id="org.eclipse.jetty.session"/>
       <plugin id="org.eclipse.jetty.util"/>
       <plugin id="org.eclipse.justj.openjdk.hotspot.jre.minimal.stripped"/>
+      <plugin id="org.eclipse.justj.openjdk.hotspot.jre.minimal.stripped.linux.x86_64"/>
       <plugin id="org.eclipse.launchbar.core"/>
       <plugin id="org.eclipse.ltk.core.refactoring"/>
       <plugin id="org.eclipse.orbit.xml-apis-ext"/>
@@ -202,12 +205,14 @@ Java and all Java-based trademarks are trademarks of Oracle Corporation in the U
       <plugin id="org.eclipse.tracecompass.incubator.rocm.core"/>
       <plugin id="org.eclipse.tracecompass.incubator.trace.server.jersey.rest.core"/>
       <plugin id="org.eclipse.tracecompass.incubator.traceevent.core"/>
+      <plugin id="org.eclipse.tracecompass.incubator.virtual.machine.analysis.core"/>
       <plugin id="org.eclipse.tracecompass.jsontrace.core"/>
       <plugin id="org.eclipse.tracecompass.lttng2.common.core"/>
       <plugin id="org.eclipse.tracecompass.lttng2.control.core"/>
       <plugin id="org.eclipse.tracecompass.lttng2.kernel.core"/>
       <plugin id="org.eclipse.tracecompass.lttng2.ust.core"/>
       <plugin id="org.eclipse.tracecompass.segmentstore.core"/>
+      <plugin id="org.eclipse.tracecompass.slf4j.binding.simple.properties"/>
       <plugin id="org.eclipse.tracecompass.statesystem.core"/>
       <plugin id="org.eclipse.tracecompass.tmf.analysis.xml.core"/>
       <plugin id="org.eclipse.tracecompass.tmf.chart.core"/>
@@ -228,6 +233,7 @@ Java and all Java-based trademarks are trademarks of Oracle Corporation in the U
       <plugin id="org.glassfish.jersey.media.jersey-media-json-jackson" version="2.48.0"/>
       <plugin id="org.hamcrest"/>
       <plugin id="org.hamcrest.core"/>
+      <plugin id="org.jsr-305"/>
       <plugin id="org.junit"/>
       <plugin id="org.mozilla.javascript"/>
       <plugin id="org.objectweb.asm"/>
@@ -237,6 +243,7 @@ Java and all Java-based trademarks are trademarks of Oracle Corporation in the U
       <plugin id="org.objectweb.asm.util"/>
       <plugin id="org.osgi.service.cm"/>
       <plugin id="org.osgi.service.component"/>
+      <plugin id="org.osgi.service.component.annotations"/>
       <plugin id="org.osgi.service.device"/>
       <plugin id="org.osgi.service.event"/>
       <plugin id="org.osgi.service.http.whiteboard"/>
@@ -253,6 +260,8 @@ Java and all Java-based trademarks are trademarks of Oracle Corporation in the U
       <plugin id="org.osgi.util.xml"/>
       <plugin id="org.yaml.snakeyaml"/>
       <plugin id="slf4j.api"/>
+      <plugin id="slf4j.simple"/>
+      <plugin id="wrapped.io.github.classgraph.classgraph"/>
    </plugins>
 
    <configurations>
