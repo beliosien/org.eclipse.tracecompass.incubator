@@ -11,7 +11,9 @@
 package org.eclipse.tracecompass.incubator.internal.virtual.machine.analysis.core.flow.analysis;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
+import java.util.List;
 
 import org.eclipse.jdt.annotation.Nullable;
 
@@ -57,6 +59,20 @@ public final class VcpuState {
     // Stack of guest-side frame names (thread, syscall, irq) currently
     // nested under "guest" for this vCPU.
     private final Deque<String> fGuestStack = new ArrayDeque<>();
+
+    // Guest thread currently running on this vCPU (from the guest sched_switch,
+    // or from the event context when no sched_switch was seen yet), and whether
+    // it is in user mode (as opposed to inside a syscall). These survive VM
+    // exits: the guest context does not change because the vCPU left the guest.
+    private long fGuestTid = -1L;
+    private String fGuestComm = "unknown"; //$NON-NLS-1$
+    private boolean fGuestUserMode;
+    // Number of interrupt frames currently open above the thread's syscall/user frame.
+    private int fGuestIrqDepth;
+
+    // Guest frames (bottom to top) that were open when the last VM exit
+    // happened, so the guest context can be re-opened on the next VM entry.
+    private List<String> fSavedGuestStack = new ArrayList<>();
 
     @SuppressWarnings("javadoc")
     public VcpuState(int vcpuId) {
@@ -144,5 +160,60 @@ public final class VcpuState {
     @SuppressWarnings("javadoc")
     public long getExitTimestamp() {
         return fExitTimestamp;
+    }
+
+    @SuppressWarnings("javadoc")
+    public long getGuestTid() {
+        return fGuestTid;
+    }
+
+    @SuppressWarnings("javadoc")
+    public String getGuestComm() {
+        return fGuestComm;
+    }
+
+    @SuppressWarnings("javadoc")
+    public void setGuestThread(long tid, String comm) {
+        fGuestTid = tid;
+        fGuestComm = comm;
+    }
+
+    @SuppressWarnings("javadoc")
+    public boolean isGuestUserMode() {
+        return fGuestUserMode;
+    }
+
+    @SuppressWarnings("javadoc")
+    public void setGuestUserMode(boolean userMode) {
+        fGuestUserMode = userMode;
+    }
+
+    /** Remembers the open guest frames (bottom to top) before they are closed by a VM exit. */
+    public void saveGuestStack() {
+        List<String> saved = new ArrayList<>(fGuestStack);
+        java.util.Collections.reverse(saved); // the deque iterates top first
+        fSavedGuestStack = saved;
+    }
+
+    @SuppressWarnings("javadoc")
+    public void setSavedGuestStack(List<String> frames) {
+        fSavedGuestStack = new ArrayList<>(frames);
+    }
+
+    /** @return the frames saved at the last VM exit (bottom to top); the saved list is cleared */
+    public List<String> takeSavedGuestStack() {
+        List<String> saved = fSavedGuestStack;
+        fSavedGuestStack = new ArrayList<>();
+        return saved;
+    }
+
+    @SuppressWarnings("javadoc")
+    public int getGuestIrqDepth() {
+        return fGuestIrqDepth;
+    }
+
+    @SuppressWarnings("javadoc")
+    public void setGuestIrqDepth(int depth) {
+        fGuestIrqDepth = depth;
     }
 }

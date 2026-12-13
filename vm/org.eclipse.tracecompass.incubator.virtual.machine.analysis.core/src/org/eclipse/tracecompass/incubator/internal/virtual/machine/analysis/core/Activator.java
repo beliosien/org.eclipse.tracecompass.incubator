@@ -11,8 +11,10 @@
 
 package org.eclipse.tracecompass.incubator.internal.virtual.machine.analysis.core;
 
+import org.eclipse.tracecompass.analysis.profiling.core.instrumented.EdgeStateValue;
 import org.eclipse.tracecompass.common.core.TraceCompassActivator;
 import org.eclipse.tracecompass.incubator.internal.virtual.machine.analysis.core.event.matching.TwoWayVmEventMatching;
+import org.eclipse.tracecompass.internal.provisional.statesystem.core.statevalue.CustomStateValue;
 import org.eclipse.tracecompass.tmf.core.event.matching.TmfEventMatching;
 
 /**
@@ -42,6 +44,8 @@ public class Activator extends TraceCompassActivator {
     @Override
     protected void startActions() {
         TmfEventMatching.registerMatchObject(new TwoWayVmEventMatching());
+        // Wake-up links (arrows) stored by the Host CallStack analysis
+        CustomStateValue.registerCustomFactory(EdgeStateValue.CUSTOM_TYPE_ID, EdgeStateValue.EDGE_STATE_VALUE_FACTORY);
     }
 
     @Override

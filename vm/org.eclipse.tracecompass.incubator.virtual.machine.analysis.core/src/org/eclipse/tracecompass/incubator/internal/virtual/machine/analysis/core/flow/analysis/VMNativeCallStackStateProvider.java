@@ -36,7 +36,11 @@ import org.eclipse.tracecompass.tmf.core.trace.ITmfTrace;
  */
 public class VMNativeCallStackStateProvider extends CallStackStateProvider {
 
-    private static final int VERSION = 1;
+    /**
+     * Version 2: user-space execution of the tracked threads is a frame named
+     * after the process, alternating with their syscall frames.
+     */
+    private static final int VERSION = 2;
 
     /**
      * Trace markers injected via user-space (e.g., echo) to delimit phases
@@ -60,6 +64,16 @@ public class VMNativeCallStackStateProvider extends CallStackStateProvider {
 
     /** Maintains the hierarchy of processes observed in the trace */
     private ProcessTree fProcessTree = new ProcessTree();
+
+    /**
+     * Call stack quark of each thread that currently has a user-space frame
+     * open, by tid. The frame is open between a syscall exit and the next
+     * syscall entry of the thread.
+     */
+    private final Map<Long, Integer> fUserFrames = new HashMap<>();
+
+    /** Threads inside a syscall (between a traced entry and its exit), by tid. */
+    private final Set<Long> fInSyscall = new HashSet<>();
 
     /** Tracks the current execution state of the VM (host vs guest, etc.) */
     private VMExecutionState fVmState = new VMExecutionState();
@@ -130,6 +144,94 @@ public class VMNativeCallStackStateProvider extends CallStackStateProvider {
         } else if (filename.contains(MARKER_NATIVE)) {
             this.fEnvironmentType = EnvironmentType.NATIVE;
         }
+    }
+
+    /**
+     * Adds user-space execution to the call stack. The base class only builds
+     * frames for syscalls and interrupts, so time spent running user code was
+     * an empty gap. Here a thread's user-space time is a frame named after its
+     * process, open between a syscall exit and the next syscall entry, so the
+     * two alternate:
+     *
+     * <pre>
+     * python        (user space)
+     * futex         (syscall)
+     * python        (user space)
+     * </pre>
+     *
+     * Interrupts nest on top of whichever is open. Only the native and
+     * virtualized (guest) environments track user space.
+     */
+    @Override
+    public void eventHandle(@NonNull ITmfEvent event) {
+        String eventName = event.getName();
+        boolean tracksUser = this.fEnvironmentType == EnvironmentType.NATIVE
+                || this.fEnvironmentType == EnvironmentType.VIRTUALIZED;
+        boolean tracedSyscall = tracksUser && !isSpecialSyscallEvent(eventName);
+        boolean syscallEntry = tracedSyscall && isSystemCallEntry(eventName);
+        boolean syscallExit = tracedSyscall && isSystemCallExit(eventName);
+
+        if (syscallEntry) {
+            leaveUserSpace(event);
+        }
+        super.eventHandle(event);
+        if (syscallExit) {
+            enterUserSpace(event);
+        }
+    }
+
+    /** Closes the user-space frame of the thread (the syscall frame takes its place). */
+    private void leaveUserSpace(@NonNull ITmfEvent event) {
+        Long tid = Long.valueOf(getThreadId(event));
+        long timestamp = event.getTimestamp().toNanos();
+        ITmfStateSystemBuilder ss = checkNotNull(getStateSystemBuilder());
+
+        Integer quark = fUserFrames.remove(tid);
+        if (quark != null) {
+            ss.popAttribute(timestamp, quark.intValue());
+        } else if (fInSyscall.contains(tid)) {
+            // The thread is still inside a previous syscall: its exit was
+            // missed (lost event). A thread cannot be in two syscalls, so the
+            // stale frame is closed.
+            ss.popAttribute(timestamp, getCallStackQuark(ss, event));
+        }
+        fInSyscall.add(tid);
+    }
+
+    /** Opens the user-space frame of the thread, named after its process. */
+    private void enterUserSpace(@NonNull ITmfEvent event) {
+        Long tid = Long.valueOf(getThreadId(event));
+        fInSyscall.remove(tid);
+        if (fUserFrames.containsKey(tid)) {
+            return;
+        }
+        ITmfStateSystemBuilder ss = checkNotNull(getStateSystemBuilder());
+        int quark = getCallStackQuark(ss, event);
+        ss.pushAttribute(event.getTimestamp().toNanos(), getProcessNameFromEvent(event), quark);
+        fUserFrames.put(tid, Integer.valueOf(quark));
+    }
+
+    /** Closes every open user-space frame, at the end of the workload window. */
+    private void closeUserFrames(long timestamp) {
+        ITmfStateSystemBuilder ss = checkNotNull(getStateSystemBuilder());
+        for (Integer quark : fUserFrames.values()) {
+            ss.popAttribute(timestamp, quark.intValue());
+        }
+        fUserFrames.clear();
+        fInSyscall.clear();
+    }
+
+    /** Same path as the base class: Processes / process / thread / CallStack. */
+    private int getCallStackQuark(ITmfStateSystemBuilder ss, @NonNull ITmfEvent event) {
+        int processQuark = ss.getQuarkAbsoluteAndAdd(PROCESSES, getProcessName(event));
+        int threadQuark = ss.getQuarkRelativeAndAdd(processQuark, checkNotNull(getThreadName(event)));
+        return ss.getQuarkRelativeAndAdd(threadQuark, CallStackAnalysis.CALL_STACK);
+    }
+
+    /** @return whether the event is an entry or exit of a syscall the call stack ignores (sigreturn). */
+    private static boolean isSpecialSyscallEvent(String eventName) {
+        return isSpecialSyscall(extractSyscallName(
+                eventName.replace(fLayout.eventSyscallExitPrefix(), fLayout.eventSyscallEntryPrefix())));
     }
 
     @Override
@@ -291,6 +393,8 @@ public class VMNativeCallStackStateProvider extends CallStackStateProvider {
             fEnd = new SyncPoint(timestamp,
                     pid != null ? pid : -1, tid,
                     fProcessName);
+            // The workload window is over: user-space frames still open end here.
+            closeUserFrames(timestamp);
         }
     }
 

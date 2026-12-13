@@ -14,6 +14,7 @@ import static org.eclipse.tracecompass.common.core.NonNullUtils.checkNotNull;
 
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -21,14 +22,18 @@ import java.util.regex.Pattern;
 
 import org.eclipse.jdt.annotation.NonNull;
 import org.eclipse.jdt.annotation.Nullable;
+import org.eclipse.tracecompass.analysis.os.linux.core.model.HostThread;
 import org.eclipse.tracecompass.analysis.profiling.core.callstack.CallStackAnalysis;
 import org.eclipse.tracecompass.analysis.profiling.core.callstack.CallStackStateProvider;
+import org.eclipse.tracecompass.analysis.profiling.core.instrumented.EdgeStateValue;
 import org.eclipse.tracecompass.statesystem.core.ITmfStateSystemBuilder;
 import org.eclipse.tracecompass.statesystem.core.statevalue.ITmfStateValue;
 import org.eclipse.tracecompass.statesystem.core.statevalue.TmfStateValue;
 import org.eclipse.tracecompass.tmf.core.event.ITmfEvent;
 import org.eclipse.tracecompass.tmf.core.event.ITmfEventField;
 import org.eclipse.tracecompass.tmf.core.trace.ITmfTrace;
+import org.eclipse.tracecompass.tmf.core.event.aspect.TmfCpuAspect;
+import org.eclipse.tracecompass.tmf.core.trace.TmfTraceUtils;
 
 /**
  * State provider for host-side overhead analysis, running on a fused
@@ -95,16 +100,62 @@ public class HostOverheadCallStackStateProvider extends CallStackStateProvider {
      * Version 5: the other threads of the hypervisor process (iothreads, main
      * loop, workers) get their own call stacks (syscalls, PREEMPTED/BLOCKED),
      * recorded next to the vCPUs and never charged to an exit.
+     *
+     * Version 6: wake-ups between a vCPU thread and a hypervisor thread are
+     * recorded as links (drawn as arrows in the flame chart).
+     *
+     * Version 9: wake-ups between two vCPU threads and between two hypervisor
+     * threads are recorded too, not only vCPU/hypervisor ones.
+     *
+     * Version 8: a wake-up fired from interrupt context is ignored instead of
+     * being attributed to the thread that was interrupted (the running thread
+     * is not the waker there).
+     *
+     * Version 10: the guest context (running thread, syscall or user mode) is
+     * kept across VM exits and re-opened at each VM entry, and guest user-space
+     * execution is a frame named after the guest process.
+     *
+     * Version 11: user-space execution of the hypervisor's other threads
+     * (iothreads, main loop, workers) is a frame named after the thread, which
+     * alternates with their syscall frames.
+     *
+     * Version 13: when a vCPU thread halts (HLT), its BLOCKED time is split
+     * into BLOCKED (asleep, until woken), WAKING (woken, waiting for a CPU) and
+     * RESUMING (back on a CPU, not yet re-entered in the guest).
      */
-    private static final int VERSION = 5;
+    private static final int VERSION = 13;
 
     private static final String KVM_EVENT_PREFIX = "kvm_"; //$NON-NLS-1$
     private static final String GUEST_FRAME_NAME = "guest"; //$NON-NLS-1$
+    private static final String FIELD_NEXT_COMM = "next_comm"; //$NON-NLS-1$
 
     /** Frame pushed when the vCPU thread is taken off-CPU while still runnable. */
     private static final String PREEMPTED_FRAME_NAME = "PREEMPTED"; //$NON-NLS-1$
     /** Frame pushed when the vCPU thread goes off-CPU because it blocked. */
     private static final String BLOCKED_FRAME_NAME = "BLOCKED"; //$NON-NLS-1$
+    /** Frame pushed when a halted vCPU thread was woken but has no CPU yet. */
+    private static final String WAKING_FRAME_NAME = "WAKING"; //$NON-NLS-1$
+    /** Frame pushed when a halted vCPU thread is back on a CPU but not yet in the guest. */
+    private static final String RESUMING_FRAME_NAME = "RESUMING"; //$NON-NLS-1$
+    /** Put the CPU in the frame name too. This splits flame-graph groups per CPU. */
+    private static final boolean INCLUDE_CPU_IN_PREEMPTED = true;
+
+    /** Root attribute holding the wake-up links, drawn as arrows. */
+    static final String EDGES = "EDGES"; //$NON-NLS-1$
+    private static final String SCHED_WAKING_EVENT = "sched_waking"; //$NON-NLS-1$
+    private static final String FIELD_WAKEE_TID = "tid"; //$NON-NLS-1$
+    /**
+     * Edge ids: 0 = a vCPU wakes a hypervisor thread, 1 = the reverse,
+     * 2 = a vCPU wakes another vCPU, 3 = a hypervisor thread wakes another one.
+     */
+    private static final int EDGE_VCPU_TO_HELPER = 0;
+    private static final int EDGE_HELPER_TO_VCPU = 1;
+    private static final int EDGE_VCPU_TO_VCPU = 2;
+    private static final int EDGE_HELPER_TO_HELPER = 3;
+    private static final String IRQ_ENTRY_EVENT = "irq_handler_entry"; //$NON-NLS-1$
+    private static final String IRQ_EXIT_EVENT = "irq_handler_exit"; //$NON-NLS-1$
+    private static final String SOFTIRQ_ENTRY_EVENT = "softirq_entry"; //$NON-NLS-1$
+    private static final String SOFTIRQ_EXIT_EVENT = "softirq_exit"; //$NON-NLS-1$
 
     /*
      * Scheduler event and field names. These are plain constants rather than
@@ -142,6 +193,11 @@ public class HostOverheadCallStackStateProvider extends CallStackStateProvider {
      */
     private final Set<Integer> fOffCpuVcpus = new HashSet<>();
 
+    /** Where a halted vCPU thread is between going to sleep and re-entering the guest. */
+    private enum HaltPhase { ASLEEP, WOKEN, RESUMING }
+
+    private final Map<Integer, HaltPhase> fHaltPhase = new HashMap<>();
+
     /** Process ids of the hypervisor (learned from the vCPU threads' exits). */
     private final Set<Long> fVmPids = new HashSet<>();
 
@@ -153,6 +209,12 @@ public class HostOverheadCallStackStateProvider extends CallStackStateProvider {
 
     /** Helper threads that currently have an off-CPU frame open. */
     private final Set<Long> fHelperOffCpu = new HashSet<>();
+
+    /** Helper threads that currently have a user-space frame open. */
+    private final Set<Long> fHelperUserOpen = new HashSet<>();
+
+    /** Number of interrupt frames currently open, per host CPU. */
+    private final Map<Integer, Integer> fIrqDepth = new HashMap<>();
 
     /**
      * @param trace
@@ -187,10 +249,18 @@ public class HostOverheadCallStackStateProvider extends CallStackStateProvider {
             return resolveVcpu(event) != null;
         }
 
+        if (isHostIrqEvent(event)) {
+            return true;
+        }
+
         if (isHostSchedSwitch(event)) {
             // Kept whenever it moves a vCPU thread on or off the CPU; the
             // decision of whether anything is pushed is made in eventHandle().
             return true;
+        }
+
+        if (isHostSchedWaking(event)) {
+            return isTrackedWakeUp(event) || isHaltedVcpuWake(event);
         }
 
         if (isSyscallEntry(eventName) || isSyscallExit(eventName)) {
@@ -255,8 +325,18 @@ public class HostOverheadCallStackStateProvider extends CallStackStateProvider {
             return;
         }
 
+        if (isHostIrqEvent(event)) {
+            handleHostIrqEvent(event);
+            return;
+        }
+
         if (isHostSchedSwitch(event)) {
             handleHostSchedSwitch(event);
+            return;
+        }
+
+        if (isHostSchedWaking(event)) {
+            handleHostSchedWaking(event);
             return;
         }
 
@@ -273,9 +353,45 @@ public class HostOverheadCallStackStateProvider extends CallStackStateProvider {
             closePendingOtherEvent(ss, vcpu, tid, event.getTimestamp().toNanos());
         } else if (isHypervisorHelperThread(event)) {
             fHelperThreads.putIfAbsent(getThreadId(event), getProcessNameFromEvent(event));
+            if (isSyscallEntry(eventName)) {
+                closeHelperUserFrame(event); // the syscall frame takes its place
+            }
         }
 
         super.eventHandle(event);
+
+        if (vcpu == null && isSyscallExit(eventName) && isHypervisorHelperThread(event)) {
+            openHelperUserFrame(event); // back in user space after the syscall
+        }
+    }
+
+    /**
+     * User-space execution of a hypervisor thread other than a vCPU (iothread,
+     * main loop, worker): a frame named after the thread, open between a
+     * syscall exit and the next syscall entry, so user space and syscalls
+     * alternate. Off-CPU frames (PREEMPTED / BLOCKED) nest on top of it. The
+     * first user frame of a thread starts at its first syscall exit, since
+     * nothing is known about the thread before it is first seen in a syscall.
+     */
+    private void openHelperUserFrame(@NonNull ITmfEvent event) {
+        long tid = getThreadId(event);
+        String name = fHelperThreads.get(Long.valueOf(tid));
+        if (name == null || !fHelperUserOpen.add(Long.valueOf(tid))) {
+            return;
+        }
+        ITmfStateSystemBuilder ss = checkNotNull(getStateSystemBuilder());
+        ss.pushAttribute(event.getTimestamp().toNanos(), getProcessNameFromEvent(event),
+                getHelperThreadCallStackQuark(ss, tid, name));
+    }
+
+    private void closeHelperUserFrame(@NonNull ITmfEvent event) {
+        long tid = getThreadId(event);
+        String name = fHelperThreads.get(Long.valueOf(tid));
+        if (name == null || !fHelperUserOpen.remove(Long.valueOf(tid))) {
+            return;
+        }
+        ITmfStateSystemBuilder ss = checkNotNull(getStateSystemBuilder());
+        ss.popAttribute(event.getTimestamp().toNanos(), getHelperThreadCallStackQuark(ss, tid, name));
     }
 
     // -------------------------------------------------------------------------
@@ -311,13 +427,14 @@ public class HostOverheadCallStackStateProvider extends CallStackStateProvider {
             if (vcpu != null) {
                 VcpuState state = fVcpuStates.get(vcpu);
                 if (state != null && state.isInExit() && !fOffCpuVcpus.contains(vcpu)) {
-                    Long prevState = getLongField(event, FIELD_PREV_STATE);
-                    String frameName = (prevState != null && prevState.longValue() == TASK_RUNNING)
-                            ? PREEMPTED_FRAME_NAME
-                            : BLOCKED_FRAME_NAME;
+                    //Long prevState = getLongField(event, FIELD_PREV_STATE);
+                    String frameName = offCpuFrameName(event, getLongField(event, FIELD_PREV_STATE));
                     int callStackQuark = getOrCreateCallStackQuark(ss, vcpu.intValue(), state.getHostTid());
                     ss.pushAttribute(timestamp, frameName, callStackQuark);
                     fOffCpuVcpus.add(vcpu);
+                    if (BLOCKED_FRAME_NAME.equals(frameName) && !fHaltPhase.containsKey(vcpu)) {
+                        fHaltPhase.put(vcpu, HaltPhase.ASLEEP);
+                    }
                 }
             }
         }
@@ -326,7 +443,7 @@ public class HostOverheadCallStackStateProvider extends CallStackStateProvider {
         if (nextTid != null) {
             Integer vcpu = findVcpuByHostTid(nextTid.longValue());
             if (vcpu != null) {
-                closeOffCpuFrame(ss, vcpu, timestamp);
+                switchInVcpu(ss, vcpu, timestamp);
             }
         }
 
@@ -336,10 +453,8 @@ public class HostOverheadCallStackStateProvider extends CallStackStateProvider {
         if (prevTid != null) {
             String name = fHelperThreads.get(prevTid);
             if (name != null && fHelperOffCpu.add(prevTid)) {
-                Long prevState = getLongField(event, FIELD_PREV_STATE);
-                String frameName = (prevState != null && prevState.longValue() == TASK_RUNNING)
-                        ? PREEMPTED_FRAME_NAME
-                        : BLOCKED_FRAME_NAME;
+                //Long prevState = getLongField(event, FIELD_PREV_STATE);
+                String frameName = offCpuFrameName(event, getLongField(event, FIELD_PREV_STATE));
                 ss.pushAttribute(timestamp, frameName,
                         getHelperThreadCallStackQuark(ss, prevTid.longValue(), name));
             }
@@ -366,6 +481,74 @@ public class HostOverheadCallStackStateProvider extends CallStackStateProvider {
             int callStackQuark = getOrCreateCallStackQuark(ss, vcpu.intValue(), state.getHostTid());
             ss.popAttribute(timestamp, callStackQuark);
         }
+    }
+
+    /**
+     * A vCPU thread is running again. Closes its off-CPU frame (BLOCKED, WAKING
+     * or PREEMPTED); if it was halted in HLT, opens RESUMING, which lasts until
+     * the next kvm_entry (the time spent getting back into the guest).
+     * Only for HLT, which KVM handles in the kernel: no syscall frame can be
+     * open then, so the frame nests cleanly under the exit frame.
+     */
+    private void switchInVcpu(ITmfStateSystemBuilder ss, Integer vcpu, long timestamp) {
+        closeOffCpuFrame(ss, vcpu, timestamp);
+        HaltPhase phase = fHaltPhase.get(vcpu);
+        if (phase == null || phase == HaltPhase.RESUMING) {
+            return;
+        }
+        VcpuState state = fVcpuStates.get(vcpu);
+        String reason = state != null ? state.getCurrentExitReason() : null;
+        if (state != null && state.isInExit() && reason != null && reason.contains("HLT")) { //$NON-NLS-1$
+            int callStackQuark = getOrCreateCallStackQuark(ss, vcpu.intValue(), state.getHostTid());
+            ss.pushAttribute(timestamp, RESUMING_FRAME_NAME, callStackQuark);
+            fHaltPhase.put(vcpu, HaltPhase.RESUMING);
+        } else {
+            fHaltPhase.remove(vcpu);
+        }
+    }
+
+    /** Pops RESUMING if open, and forgets the halt phase. */
+    private void closeResumingFrame(ITmfStateSystemBuilder ss, Integer vcpu, int callStackQuark, long timestamp) {
+        if (fHaltPhase.get(vcpu) == HaltPhase.RESUMING) {
+            ss.popAttribute(timestamp, callStackQuark);
+        }
+        fHaltPhase.remove(vcpu);
+    }
+
+    /** @return whether the event wakes a vCPU thread that is asleep in HLT, whoever the waker is. */
+    private boolean isHaltedVcpuWake(@NonNull ITmfEvent event) {
+        Long wakee = getLongField(event, FIELD_WAKEE_TID);
+        if (wakee == null) {
+            return false;
+        }
+        Integer vcpu = findVcpuByHostTid(wakee.longValue());
+        return vcpu != null && fHaltPhase.get(vcpu) == HaltPhase.ASLEEP;
+    }
+
+    /**
+     * The wake-up of a sleeping vCPU thread ends BLOCKED (asleep) and starts
+     * WAKING (woken, waiting for a CPU): that delay is the wake-up latency.
+     * The waker does not matter (it may be an interrupt, e.g. a timer).
+     */
+    private void handleVcpuWake(@NonNull ITmfEvent event) {
+        Long wakee = getLongField(event, FIELD_WAKEE_TID);
+        if (wakee == null) {
+            return;
+        }
+        Integer vcpu = findVcpuByHostTid(wakee.longValue());
+        if (vcpu == null || fHaltPhase.get(vcpu) != HaltPhase.ASLEEP || !fOffCpuVcpus.contains(vcpu)) {
+            return;
+        }
+        VcpuState state = fVcpuStates.get(vcpu);
+        if (state == null) {
+            return;
+        }
+        long timestamp = event.getTimestamp().toNanos();
+        ITmfStateSystemBuilder ss = checkNotNull(getStateSystemBuilder());
+        int callStackQuark = getOrCreateCallStackQuark(ss, vcpu.intValue(), state.getHostTid());
+        ss.popAttribute(timestamp, callStackQuark); // BLOCKED
+        ss.pushAttribute(timestamp, WAKING_FRAME_NAME, callStackQuark);
+        fHaltPhase.put(vcpu, HaltPhase.WOKEN);
     }
 
     /**
@@ -406,6 +589,116 @@ public class HostOverheadCallStackStateProvider extends CallStackStateProvider {
         return vpid != null && fVmPids.contains(Long.valueOf(vpid.longValue()));
     }
 
+    // -------------------------------------------------------------------------
+    // Wake-up links between vCPU threads and hypervisor threads
+    // -------------------------------------------------------------------------
+
+    private boolean isHostSchedWaking(@NonNull ITmfEvent event) {
+        return SCHED_WAKING_EVENT.equals(event.getName())
+                && !fTraceRoles.isGuestTrace(event.getTrace());
+    }
+
+    private boolean isTrackedThread(long tid) {
+        return findVcpuByHostTid(tid) != null || fHelperThreads.containsKey(Long.valueOf(tid));
+    }
+
+    /**
+     * Links between two distinct tracked threads (vCPU or hypervisor thread)
+     * are kept, whatever their kinds. The waker is the thread running when
+     * sched_waking fires, the wakee is the "tid" field. A wake-up fired while
+     * the CPU is inside an interrupt handler has no thread waker and is
+     * ignored.
+     */
+    private boolean isTrackedWakeUp(@NonNull ITmfEvent event) {
+        Long wakee = getLongField(event, FIELD_WAKEE_TID);
+        if (wakee == null) {
+            return false;
+        }
+        if (isInInterrupt(event)) {
+            return false; // the running thread was only interrupted, not the waker
+        }
+        long waker = getThreadId(event);
+        if (waker == UNKNOWN_PID) {
+            return false;
+        }
+        return waker != wakee.longValue()
+                && isTrackedThread(waker) && isTrackedThread(wakee.longValue());
+    }
+
+    private void handleHostSchedWaking(@NonNull ITmfEvent event) {
+        handleVcpuWake(event);
+        if (!isTrackedWakeUp(event)) {
+            return;
+        }
+        long timestamp = event.getTimestamp().toNanos();
+        long wakee = checkNotNull(getLongField(event, FIELD_WAKEE_TID)).longValue();
+        long wakerTid = getThreadId(event);
+        boolean wakerIsVcpu = findVcpuByHostTid(wakerTid) != null;
+        boolean wakeeIsVcpu = findVcpuByHostTid(wakee) != null;
+        int id;
+        if (wakerIsVcpu) {
+            id = wakeeIsVcpu ? EDGE_VCPU_TO_VCPU : EDGE_VCPU_TO_HELPER;
+        } else {
+            id = wakeeIsVcpu ? EDGE_HELPER_TO_VCPU : EDGE_HELPER_TO_HELPER;
+        }
+        String host = getTrace().getHostId();
+
+        EdgeStateValue edge = new EdgeStateValue(id,
+                new HostThread(host, (int) wakerTid),
+                new HostThread(host, (int) wakee));
+
+        ITmfStateSystemBuilder ss = checkNotNull(getStateSystemBuilder());
+        int quark = getAvailableEdgeQuark(ss, timestamp);
+        ss.modifyAttribute(timestamp, edge, quark);
+        ss.modifyAttribute(timestamp + 1, (Object) null, quark);
+    }
+
+    /** Same technique as TraceEventCallStackProvider: reuse a free edge attribute. */
+    private static int getAvailableEdgeQuark(ITmfStateSystemBuilder ssb, long startTime) {
+        int edgeRoot = ssb.getQuarkAbsoluteAndAdd(EDGES);
+        List<@NonNull Integer> subQuarks = ssb.getSubAttributes(edgeRoot, false);
+        for (int quark : subQuarks) {
+            long start = ssb.getOngoingStartTime(quark);
+            Object value = ssb.queryOngoing(quark);
+            if (value == null && start <= startTime) {
+                return quark;
+            }
+        }
+        return ssb.getQuarkRelativeAndAdd(edgeRoot, Integer.toString(subQuarks.size()));
+    }
+
+    // -------------------------------------------------------------------------
+    // Host interrupts: only tracked to know whether a wake-up fires from IRQ
+    // context. No frame is recorded.
+    // -------------------------------------------------------------------------
+
+    private boolean isHostIrqEvent(@NonNull ITmfEvent event) {
+        String n = event.getName();
+        return (IRQ_ENTRY_EVENT.equals(n) || IRQ_EXIT_EVENT.equals(n)
+                || SOFTIRQ_ENTRY_EVENT.equals(n) || SOFTIRQ_EXIT_EVENT.equals(n))
+                && !fTraceRoles.isGuestTrace(event.getTrace());
+    }
+
+    private void handleHostIrqEvent(@NonNull ITmfEvent event) {
+        Integer cpu = getIntField(event, fLayout.contextCpuid());
+        if (cpu == null) {
+            return;
+        }
+        int depth = fIrqDepth.getOrDefault(cpu, 0);
+        String n = event.getName();
+        if (IRQ_ENTRY_EVENT.equals(n) || SOFTIRQ_ENTRY_EVENT.equals(n)) {
+            fIrqDepth.put(cpu, depth + 1);
+        } else if (depth > 0) {
+            fIrqDepth.put(cpu, depth - 1);
+        }
+    }
+
+    /** @return whether the CPU that fired the event is inside an interrupt handler. */
+    private boolean isInInterrupt(@NonNull ITmfEvent event) {
+        Integer cpu = getIntField(event, fLayout.contextCpuid());
+        return cpu != null && fIrqDepth.getOrDefault(cpu, 0) > 0;
+    }
+
     /** Same layout as the base class: Processes / name / name-tid / CallStack. */
     private static int getHelperThreadCallStackQuark(ITmfStateSystemBuilder ss, long tid, String name) {
         int processQuark = ss.getQuarkAbsoluteAndAdd(PROCESSES, name);
@@ -438,6 +731,8 @@ public class HostOverheadCallStackStateProvider extends CallStackStateProvider {
             int callStackQuark = getOrCreateCallStackQuark(ss, vcpu.intValue(), tid);
             VcpuState state = fVcpuStates.computeIfAbsent(vcpu, VcpuState::new);
             state.setHostTid(tid);
+
+            closeResumingFrame(ss, vcpu, callStackQuark, timestamp);
 
             if (state.isFrameOpen()) {
                 // Close any guest activity still nested under "guest" before
@@ -478,6 +773,8 @@ public class HostOverheadCallStackStateProvider extends CallStackStateProvider {
             VcpuState state = fVcpuStates.computeIfAbsent(vcpu, VcpuState::new);
             state.setHostTid(tid);
 
+            closeResumingFrame(ss, vcpu, callStackQuark, timestamp);
+
             if (state.isFrameOpen()) {
                 ss.popAttribute(timestamp, callStackQuark);
             }
@@ -485,6 +782,9 @@ public class HostOverheadCallStackStateProvider extends CallStackStateProvider {
 
             ss.pushAttribute(timestamp, GUEST_FRAME_NAME, callStackQuark);
             state.setFrameOpen(true);
+            // Re-open the guest thread / syscall / user frames that were open
+            // when the vCPU left the guest.
+            GuestCallStackTracker.restore(ss, callStackQuark, state, timestamp);
         }
     }
 
@@ -675,5 +975,24 @@ public class HostOverheadCallStackStateProvider extends CallStackStateProvider {
         ITmfEventField content = event.getContent();
         String value = content.getFieldValue(String.class, fLayout.contextProcessName());
         return value == null ? "unknown" : value; //$NON-NLS-1$
+    }
+
+    private static String offCpuFrameName(@NonNull ITmfEvent event, @Nullable Long prevState) {
+        if (prevState == null || prevState.longValue() != TASK_RUNNING) {
+            return BLOCKED_FRAME_NAME;
+        }
+        String nextComm = event.getContent().getFieldValue(String.class, FIELD_NEXT_COMM);
+        if (nextComm == null) {
+            return PREEMPTED_FRAME_NAME;
+        }
+        StringBuilder sb = new StringBuilder(PREEMPTED_FRAME_NAME).append(" by ").append(nextComm.trim()); //$NON-NLS-1$
+        if (INCLUDE_CPU_IN_PREEMPTED) {
+            Integer cpu = TmfTraceUtils.resolveIntEventAspectOfClassForEvent(
+                    event.getTrace(), TmfCpuAspect.class, event);
+            if (cpu != null) {
+                sb.append(" (CPU ").append(cpu).append(')'); //$NON-NLS-1$
+            }
+        }
+        return sb.toString();
     }
 }
