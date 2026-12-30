@@ -83,6 +83,16 @@
                class="org.eclipse.tracecompass.analysis.os.linux.core.trace.IKernelTrace">
          </tracetype>
       </module>
+      <module
+            analysis_module="org.eclipse.tracecompass.incubator.internal.virtual.machine.analysis.core.boot.BootInitcallAnalysis"
+            automatic="false"
+            id="org.eclipse.tracecompass.incubator.virtual.machine.analysis.core.boot.initcalls"
+            name="Guest Boot Initcalls">
+         <tracetype
+               applies="true"
+               class="org.eclipse.tracecompass.analysis.os.linux.core.trace.IKernelTrace">
+         </tracetype>
+      </module>
    </extension>
    <extension
          point="org.eclipse.tracecompass.tmf.core.dataprovider">
