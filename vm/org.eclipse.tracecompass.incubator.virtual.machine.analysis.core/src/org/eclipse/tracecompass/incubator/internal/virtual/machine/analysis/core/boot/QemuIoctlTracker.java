@@ -54,8 +54,8 @@ public class QemuIoctlTracker {
     private static final String PROCNAME = "context._procname"; //$NON-NLS-1$
     private static final String TID = "context._tid"; //$NON-NLS-1$
 
-    /** procname of QEMU (the kernel cuts it to 15 characters) */
-    private static final String QEMU = "qemu-system-x86"; //$NON-NLS-1$
+    /** Start of the procname of QEMU (any architecture; the kernel cuts names to 15 characters) */
+    private static final String QEMU = "qemu-system-"; //$NON-NLS-1$
 
     private static final long KVM_RUN = 44672;
     private static final long VFIO_GROUP_GET_DEVICE_FD = 15210;
@@ -144,9 +144,9 @@ public class QemuIoctlTracker {
         }
 
         if (name.equals(ENTRY)) {
-            // Only QEMU (procname is a String: compare it with equals)
+            // Only QEMU threads
             String procname = stringField(event, PROCNAME);
-            if (procname == null || !procname.equals(QEMU)) {
+            if (procname == null || !procname.startsWith(QEMU)) {
                 return;
             }
             // cmd and fd are numbers: field(), not stringField()

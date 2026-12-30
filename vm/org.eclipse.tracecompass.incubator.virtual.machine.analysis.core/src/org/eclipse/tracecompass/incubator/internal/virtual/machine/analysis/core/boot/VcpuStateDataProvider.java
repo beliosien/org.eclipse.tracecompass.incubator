@@ -11,12 +11,14 @@
 package org.eclipse.tracecompass.incubator.internal.virtual.machine.analysis.core.boot;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 
 import org.eclipse.core.runtime.IProgressMonitor;
 import org.eclipse.jdt.annotation.Nullable;
@@ -31,8 +33,10 @@ import org.eclipse.tracecompass.tmf.core.model.OutputElementStyle;
 import org.eclipse.tracecompass.tmf.core.model.OutputStyleModel;
 import org.eclipse.tracecompass.tmf.core.model.StyleProperties;
 import org.eclipse.tracecompass.tmf.core.model.filters.SelectionTimeQueryFilter;
+import org.eclipse.tracecompass.tmf.core.model.filters.TimeQueryFilter;
 import org.eclipse.tracecompass.tmf.core.model.timegraph.AbstractTimeGraphDataProvider;
 import org.eclipse.tracecompass.tmf.core.model.timegraph.ITimeGraphArrow;
+import org.eclipse.tracecompass.tmf.core.model.timegraph.TimeGraphArrow;
 import org.eclipse.tracecompass.tmf.core.model.timegraph.ITimeGraphRowModel;
 import org.eclipse.tracecompass.tmf.core.model.timegraph.ITimeGraphState;
 import org.eclipse.tracecompass.tmf.core.model.timegraph.TimeGraphEntryModel;
@@ -75,6 +79,9 @@ public class VcpuStateDataProvider extends AbstractTimeGraphDataProvider<VcpuSta
     private static final String OTHER = "other"; //$NON-NLS-1$
     private static final String INITCALL = "initcall"; //$NON-NLS-1$
     private static final String IOCTL = "ioctl"; //$NON-NLS-1$
+    private static final String QMP_WAIT = "qmpwait"; //$NON-NLS-1$
+    private static final String QMP_READ = "qmpread"; //$NON-NLS-1$
+    private static final String QMP_EXEC = "qmpexec"; //$NON-NLS-1$
 
     /** Style of a boot phase that covers several (a milestone was missing) */
     private static final String MERGED = "merged"; //$NON-NLS-1$
@@ -106,7 +113,10 @@ public class VcpuStateDataProvider extends AbstractTimeGraphDataProvider<VcpuSta
                 .put(PREEMPTED, style("Preempted on host", "#D03030")) //$NON-NLS-1$ //$NON-NLS-2$
                 .put(OTHER, style("Other exit", "#8E6BB8")) //$NON-NLS-1$ //$NON-NLS-2$
                 .put(INITCALL, style("Initcall", "#B8CCE8")) //$NON-NLS-1$ //$NON-NLS-2$
-                .put(IOCTL, style("QEMU ioctl (all VFIO, KVM if 1 ms or more)", "#C9A0DC")); //$NON-NLS-1$ //$NON-NLS-2$
+                .put(IOCTL, style("QEMU ioctl (all VFIO, KVM if 1 ms or more)", "#C9A0DC")) //$NON-NLS-1$ //$NON-NLS-2$
+                .put(QMP_WAIT, style("QMP: libvirt waits for QEMU", "#E6D9A8")) //$NON-NLS-1$ //$NON-NLS-2$
+                .put(QMP_READ, style("QMP: QEMU reads the command", "#E07B39")) //$NON-NLS-1$ //$NON-NLS-2$
+                .put(QMP_EXEC, style("QMP: QEMU executes it", "#7FB77E")); //$NON-NLS-1$ //$NON-NLS-2$
         for (int i = 0; i < BootChainTracker.PHASES.length; i++) {
             styles.put("phase" + i, style("Boot: " + BootChainTracker.PHASES[i], PHASE_COLORS[i])); //$NON-NLS-1$ //$NON-NLS-2$
         }
@@ -176,6 +186,16 @@ public class VcpuStateDataProvider extends AbstractTimeGraphDataProvider<VcpuSta
     }
 
     /**
+     * Style key of a QMP state.
+     */
+    private static String styleOfQmp(String value) {
+        if (value.startsWith(QmpTracker.READING)) {
+            return QMP_READ;
+        }
+        return value.equals(QmpTracker.EXECUTING) ? QMP_EXEC : QMP_WAIT;
+    }
+
+    /**
      * Style key of a boot phase: its own colour if it is one phase, grey if it
      * covers several.
      */
@@ -233,6 +253,19 @@ public class VcpuStateDataProvider extends AbstractTimeGraphDataProvider<VcpuSta
             }
         }
 
+        // "QMP", then libvirt and the QEMU monitor
+        int qmpQuark = ss.optQuarkAbsolute(QmpTracker.ATTRIBUTE);
+        if (qmpQuark != ITmfStateSystem.INVALID_ATTRIBUTE) {
+            long qmpId = getId(qmpQuark);
+            entries.add(new TimeGraphEntryModel(qmpId, rootId, Collections.singletonList("QMP (libvirt <-> QEMU)"), start, end)); //$NON-NLS-1$
+            for (String row : new String[] { QmpTracker.LIBVIRT, QmpTracker.QEMU }) {
+                int rowQuark = ss.optQuarkRelative(qmpQuark, row);
+                if (rowQuark != ITmfStateSystem.INVALID_ATTRIBUTE) {
+                    entries.add(new TimeGraphEntryModel(getId(rowQuark), qmpId, Collections.singletonList(row), start, end));
+                }
+            }
+        }
+
         List<Integer> vcpuQuarks = new ArrayList<>(ss.getQuarks("VCPUs", "*")); //$NON-NLS-1$ //$NON-NLS-2$
         vcpuQuarks.sort(Comparator.comparingInt(q -> Integer.parseInt(ss.getAttributeName(q))));
         for (int vcpuQuark : vcpuQuarks) {
@@ -272,6 +305,7 @@ public class VcpuStateDataProvider extends AbstractTimeGraphDataProvider<VcpuSta
         Collection<Long> times = getTimes(filter, ss.getStartTime(), ss.getCurrentEndTime());
         int bootQuark = ss.optQuarkAbsolute(BootChainTracker.ATTRIBUTE);
         int ioctlQuark = ss.optQuarkAbsolute(QemuIoctlTracker.ATTRIBUTE);
+        int qmpQuark = ss.optQuarkAbsolute(QmpTracker.ATTRIBUTE);
 
         Map<Integer, List<ITimeGraphState>> statesOfQuark = new HashMap<>();
         for (ITmfStateInterval interval : ss.query2D(selected.values(), times)) {
@@ -291,6 +325,9 @@ public class VcpuStateDataProvider extends AbstractTimeGraphDataProvider<VcpuSta
             } else if (value instanceof String && ss.getParentAttributeQuark(interval.getAttribute()) == ioctlQuark) {
                 // QEMU thread row
                 state = new TimeGraphState(start, duration, (String) value, new OutputElementStyle(IOCTL));
+            } else if (value instanceof String && ss.getParentAttributeQuark(interval.getAttribute()) == qmpQuark) {
+                // QMP rows
+                state = new TimeGraphState(start, duration, (String) value, new OutputElementStyle(styleOfQmp((String) value)));
             } else if (value instanceof String) {
                 // initcall row
                 state = new TimeGraphState(start, duration, (String) value, new OutputElementStyle(INITCALL));
@@ -340,6 +377,11 @@ public class VcpuStateDataProvider extends AbstractTimeGraphDataProvider<VcpuSta
                 tooltip = ImmutableMap.of(
                         "ioctl", (String) value, //$NON-NLS-1$
                         "Duration", String.format("%.1f ms", ms)); //$NON-NLS-1$ //$NON-NLS-2$
+            } else if (value instanceof String && ss.getParentAttributeQuark(quark) == ss.optQuarkAbsolute(QmpTracker.ATTRIBUTE)) {
+                double us = (interval.getEndTime() - interval.getStartTime() + 1) / 1e3;
+                tooltip = ImmutableMap.of(
+                        "QMP", (String) value, //$NON-NLS-1$
+                        "Duration", String.format("%.1f us", us)); //$NON-NLS-1$ //$NON-NLS-2$
             } else if (value instanceof Integer) {
                 tooltip = Collections.singletonMap("State", nameOf((Integer) value)); //$NON-NLS-1$
             } else if (value instanceof String) {
@@ -363,11 +405,65 @@ public class VcpuStateDataProvider extends AbstractTimeGraphDataProvider<VcpuSta
     }
 
     /**
-     * No arrows in this view.
+     * The QMP arrows: libvirt -> QEMU monitor for each command (from the
+     * command sent to the first byte read), QEMU monitor -> libvirt for each
+     * reply (from the reply to libvirt reading it).
      */
     @Override
     public TmfModelResponse<List<ITimeGraphArrow>> fetchArrows(Map<String, Object> parameters,
             @Nullable IProgressMonitor monitor) {
-        return new TmfModelResponse<>(null, ITmfResponse.Status.COMPLETED, CommonStatusMessage.COMPLETED);
+        ITmfStateSystem ss = getAnalysisModule().getStateSystem();
+        TimeQueryFilter filter = FetchParametersUtils.createTimeQuery(parameters);
+        if (ss == null || filter == null) {
+            return new TmfModelResponse<>(null, ITmfResponse.Status.FAILED, CommonStatusMessage.INCORRECT_QUERY_PARAMETERS);
+        }
+        int libvirt = ss.optQuarkAbsolute(QmpTracker.ATTRIBUTE, QmpTracker.LIBVIRT);
+        int qemu = ss.optQuarkAbsolute(QmpTracker.ATTRIBUTE, QmpTracker.QEMU);
+        long start = Math.max(ss.getStartTime(), filter.getStart());
+        long end = Math.min(ss.getCurrentEndTime(), filter.getEnd());
+        if (libvirt == ITmfStateSystem.INVALID_ATTRIBUTE || qemu == ITmfStateSystem.INVALID_ATTRIBUTE || start > end) {
+            return new TmfModelResponse<>(Collections.emptyList(), ITmfResponse.Status.COMPLETED, CommonStatusMessage.COMPLETED);
+        }
+
+        List<ITmfStateInterval> waits = new ArrayList<>();
+        TreeMap<Long, ITmfStateInterval> qemuByStart = new TreeMap<>();
+        try {
+            for (ITmfStateInterval interval : ss.query2D(Arrays.asList(libvirt, qemu), start, end)) {
+                if (monitor != null && monitor.isCanceled()) {
+                    return new TmfModelResponse<>(null, ITmfResponse.Status.CANCELLED, CommonStatusMessage.TASK_CANCELLED);
+                }
+                if (interval.getValue() == null) {
+                    continue;
+                }
+                if (interval.getAttribute() == libvirt) {
+                    waits.add(interval);
+                } else {
+                    qemuByStart.put(interval.getStartTime(), interval);
+                }
+            }
+        } catch (StateSystemDisposedException e) {
+            return new TmfModelResponse<>(null, ITmfResponse.Status.CANCELLED, CommonStatusMessage.TASK_CANCELLED);
+        }
+
+        long libvirtId = getId(libvirt);
+        long qemuId = getId(qemu);
+        List<ITimeGraphArrow> arrows = new ArrayList<>();
+        for (ITmfStateInterval wait : waits) {
+            // The QEMU "reading" block of this command starts during the wait
+            Map.Entry<Long, ITmfStateInterval> reading = qemuByStart.ceilingEntry(wait.getStartTime());
+            if (reading == null || reading.getKey() > wait.getEndTime()) {
+                continue;
+            }
+            // Command: libvirt sends -> QEMU reads the first byte
+            arrows.add(new TimeGraphArrow(libvirtId, qemuId, wait.getStartTime(), reading.getKey() - wait.getStartTime()));
+            // The "executing" block follows; it ends at the reply
+            ITmfStateInterval executing = qemuByStart.get(reading.getValue().getEndTime() + 1);
+            if (executing != null) {
+                long reply = executing.getEndTime() + 1;
+                // Reply: QEMU sends -> libvirt reads it
+                arrows.add(new TimeGraphArrow(qemuId, libvirtId, reply, wait.getEndTime() + 1 - reply));
+            }
+        }
+        return new TmfModelResponse<>(arrows, ITmfResponse.Status.COMPLETED, CommonStatusMessage.COMPLETED);
     }
 }
