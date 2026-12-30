@@ -70,23 +70,40 @@ public class QemuIoctlTracker {
             .put(3221794440L, "KVM_GET_MSRS") //$NON-NLS-1$
             .put(1075883638L, "KVM_IRQFD") //$NON-NLS-1$
             .put(1077980793L, "KVM_IOEVENTFD") //$NON-NLS-1$
+            // VFIO = 15204 + n (VFIO_BASE + n in vfio.h)
+            .put(15204L, "VFIO_GET_API_VERSION") //$NON-NLS-1$
+            .put(15205L, "VFIO_CHECK_EXTENSION") //$NON-NLS-1$
+            .put(15206L, "VFIO_SET_IOMMU") //$NON-NLS-1$
+            .put(15207L, "VFIO_GROUP_GET_STATUS") //$NON-NLS-1$
+            .put(15208L, "VFIO_GROUP_SET_CONTAINER") //$NON-NLS-1$
+            .put(15209L, "VFIO_GROUP_UNSET_CONTAINER") //$NON-NLS-1$
             .put(15210L, "VFIO_GROUP_GET_DEVICE_FD") //$NON-NLS-1$
+            .put(15211L, "VFIO_DEVICE_GET_INFO") //$NON-NLS-1$
             .put(15212L, "VFIO_DEVICE_GET_REGION_INFO") //$NON-NLS-1$
+            .put(15213L, "VFIO_DEVICE_GET_IRQ_INFO") //$NON-NLS-1$
             .put(15214L, "VFIO_DEVICE_SET_IRQS") //$NON-NLS-1$
             .put(15215L, "VFIO_DEVICE_RESET") //$NON-NLS-1$
             .build();
 
-    /** 15216 to 15218 on a device fd */
-    private static final Map<Long, String> DEVICE_NAMES = ImmutableMap.of(
-            15216L, "VFIO_DEVICE_GET_PCI_HOT_RESET_INFO", //$NON-NLS-1$
-            15217L, "VFIO_DEVICE_PCI_HOT_RESET", //$NON-NLS-1$
-            15218L, "VFIO_DEVICE_QUERY_GFX_PLANE"); //$NON-NLS-1$
+    /** 15216 to 15221 on a device fd */
+    private static final Map<Long, String> DEVICE_NAMES = ImmutableMap.<Long, String> builder()
+            .put(15216L, "VFIO_DEVICE_GET_PCI_HOT_RESET_INFO") //$NON-NLS-1$
+            .put(15217L, "VFIO_DEVICE_PCI_HOT_RESET") //$NON-NLS-1$
+            .put(15218L, "VFIO_DEVICE_QUERY_GFX_PLANE") //$NON-NLS-1$
+            .put(15219L, "VFIO_DEVICE_GET_GFX_DMABUF") //$NON-NLS-1$
+            .put(15220L, "VFIO_DEVICE_IOEVENTFD") //$NON-NLS-1$
+            .put(15221L, "VFIO_DEVICE_FEATURE") //$NON-NLS-1$
+            .build();
 
-    /** 15216 to 15218 on the container fd */
-    private static final Map<Long, String> IOMMU_NAMES = ImmutableMap.of(
-            15216L, "VFIO_IOMMU_GET_INFO", //$NON-NLS-1$
-            15217L, "VFIO_IOMMU_MAP_DMA", //$NON-NLS-1$
-            15218L, "VFIO_IOMMU_UNMAP_DMA"); //$NON-NLS-1$
+    /** 15216 to 15221 on the container fd */
+    private static final Map<Long, String> IOMMU_NAMES = ImmutableMap.<Long, String> builder()
+            .put(15216L, "VFIO_IOMMU_GET_INFO") //$NON-NLS-1$
+            .put(15217L, "VFIO_IOMMU_MAP_DMA") //$NON-NLS-1$
+            .put(15218L, "VFIO_IOMMU_UNMAP_DMA") //$NON-NLS-1$
+            .put(15219L, "VFIO_IOMMU_ENABLE") //$NON-NLS-1$
+            .put(15220L, "VFIO_IOMMU_DISABLE") //$NON-NLS-1$
+            .put(15221L, "VFIO_IOMMU_DIRTY_PAGES") //$NON-NLS-1$
+            .build();
 
     /** An ioctl seen at its entry, written at its exit if it was long */
     private static final class Pending {
