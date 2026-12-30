@@ -102,6 +102,9 @@ public class VcpuStateProvider extends AbstractTmfStateProvider {
     /** The boot phases (attribute "Boot"), on the same events */
     private final BootChainTracker fBootChain = new BootChainTracker();
 
+    /** The long QEMU ioctls (attribute "QEMU ioctl/<tid>") */
+    private final QemuIoctlTracker fQemuIoctl = new QemuIoctlTracker();
+
     /**
      * Constructor
      *
@@ -115,8 +118,8 @@ public class VcpuStateProvider extends AbstractTmfStateProvider {
     @Override
     public int getVersion() {
         // 2: initcalls added, 3: initcalls under the vCPU that started them,
-        // 4: boot phases
-        return 4;
+        // 4: boot phases, 5: QEMU ioctls
+        return 5;
     }
 
     @Override
@@ -148,6 +151,7 @@ public class VcpuStateProvider extends AbstractTmfStateProvider {
 
         // The boot phases look at every event (exec, MSR, hypercalls...)
         fBootChain.handle(ss, event);
+        fQemuIoctl.handle(ss, event);
 
         if (name.equals(KVM_EXIT)) {
             Long vcpuId = field(event, "vcpu_id"); //$NON-NLS-1$

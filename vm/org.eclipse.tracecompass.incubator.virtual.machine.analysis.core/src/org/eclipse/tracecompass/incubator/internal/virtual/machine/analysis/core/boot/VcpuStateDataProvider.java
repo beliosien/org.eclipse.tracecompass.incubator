@@ -74,6 +74,7 @@ public class VcpuStateDataProvider extends AbstractTimeGraphDataProvider<VcpuSta
     private static final String PREEMPTED = "preempted"; //$NON-NLS-1$
     private static final String OTHER = "other"; //$NON-NLS-1$
     private static final String INITCALL = "initcall"; //$NON-NLS-1$
+    private static final String IOCTL = "ioctl"; //$NON-NLS-1$
 
     /** Style of a boot phase that covers several (a milestone was missing) */
     private static final String MERGED = "merged"; //$NON-NLS-1$
@@ -104,7 +105,8 @@ public class VcpuStateDataProvider extends AbstractTimeGraphDataProvider<VcpuSta
                 .put(MSR, style("MSR", "#4A7FD0")) //$NON-NLS-1$ //$NON-NLS-2$
                 .put(PREEMPTED, style("Preempted on host", "#D03030")) //$NON-NLS-1$ //$NON-NLS-2$
                 .put(OTHER, style("Other exit", "#8E6BB8")) //$NON-NLS-1$ //$NON-NLS-2$
-                .put(INITCALL, style("Initcall", "#B8CCE8")); //$NON-NLS-1$ //$NON-NLS-2$
+                .put(INITCALL, style("Initcall", "#B8CCE8")) //$NON-NLS-1$ //$NON-NLS-2$
+                .put(IOCTL, style("QEMU ioctl (1 ms or more)", "#C9A0DC")); //$NON-NLS-1$ //$NON-NLS-2$
         for (int i = 0; i < BootChainTracker.PHASES.length; i++) {
             styles.put("phase" + i, style("Boot: " + BootChainTracker.PHASES[i], PHASE_COLORS[i])); //$NON-NLS-1$ //$NON-NLS-2$
         }
@@ -218,6 +220,19 @@ public class VcpuStateDataProvider extends AbstractTimeGraphDataProvider<VcpuSta
             entries.add(new TimeGraphEntryModel(getId(bootQuark), rootId, Collections.singletonList("Boot"), start, end)); //$NON-NLS-1$
         }
 
+        // "QEMU ioctl", then one row per QEMU thread
+        int ioctlQuark = ss.optQuarkAbsolute(QemuIoctlTracker.ATTRIBUTE);
+        if (ioctlQuark != ITmfStateSystem.INVALID_ATTRIBUTE) {
+            long ioctlId = getId(ioctlQuark);
+            entries.add(new TimeGraphEntryModel(ioctlId, rootId, Collections.singletonList(QemuIoctlTracker.ATTRIBUTE), start, end));
+            List<Integer> tidQuarks = new ArrayList<>(ss.getSubAttributes(ioctlQuark, false));
+            tidQuarks.sort(Comparator.comparingLong(q -> Long.parseLong(ss.getAttributeName(q))));
+            for (int tidQuark : tidQuarks) {
+                String tid = "tid " + ss.getAttributeName(tidQuark); //$NON-NLS-1$
+                entries.add(new TimeGraphEntryModel(getId(tidQuark), ioctlId, Collections.singletonList(tid), start, end));
+            }
+        }
+
         List<Integer> vcpuQuarks = new ArrayList<>(ss.getQuarks("VCPUs", "*")); //$NON-NLS-1$ //$NON-NLS-2$
         vcpuQuarks.sort(Comparator.comparingInt(q -> Integer.parseInt(ss.getAttributeName(q))));
         for (int vcpuQuark : vcpuQuarks) {
@@ -256,6 +271,7 @@ public class VcpuStateDataProvider extends AbstractTimeGraphDataProvider<VcpuSta
         Map<Long, Integer> selected = getSelectedEntries(filter);
         Collection<Long> times = getTimes(filter, ss.getStartTime(), ss.getCurrentEndTime());
         int bootQuark = ss.optQuarkAbsolute(BootChainTracker.ATTRIBUTE);
+        int ioctlQuark = ss.optQuarkAbsolute(QemuIoctlTracker.ATTRIBUTE);
 
         Map<Integer, List<ITimeGraphState>> statesOfQuark = new HashMap<>();
         for (ITmfStateInterval interval : ss.query2D(selected.values(), times)) {
@@ -272,6 +288,9 @@ public class VcpuStateDataProvider extends AbstractTimeGraphDataProvider<VcpuSta
             } else if (value instanceof String && interval.getAttribute() == bootQuark) {
                 // Boot row
                 state = new TimeGraphState(start, duration, (String) value, new OutputElementStyle(styleOfPhase((String) value)));
+            } else if (value instanceof String && ss.getParentAttributeQuark(interval.getAttribute()) == ioctlQuark) {
+                // QEMU thread row
+                state = new TimeGraphState(start, duration, (String) value, new OutputElementStyle(IOCTL));
             } else if (value instanceof String) {
                 // initcall row
                 state = new TimeGraphState(start, duration, (String) value, new OutputElementStyle(INITCALL));
@@ -315,6 +334,11 @@ public class VcpuStateDataProvider extends AbstractTimeGraphDataProvider<VcpuSta
                 double ms = (interval.getEndTime() - interval.getStartTime() + 1) / 1e6;
                 tooltip = ImmutableMap.of(
                         "Phase", (String) value, //$NON-NLS-1$
+                        "Duration", String.format("%.1f ms", ms)); //$NON-NLS-1$ //$NON-NLS-2$
+            } else if (value instanceof String && ss.getParentAttributeQuark(quark) == ss.optQuarkAbsolute(QemuIoctlTracker.ATTRIBUTE)) {
+                double ms = (interval.getEndTime() - interval.getStartTime() + 1) / 1e6;
+                tooltip = ImmutableMap.of(
+                        "ioctl", (String) value, //$NON-NLS-1$
                         "Duration", String.format("%.1f ms", ms)); //$NON-NLS-1$ //$NON-NLS-2$
             } else if (value instanceof Integer) {
                 tooltip = Collections.singletonMap("State", nameOf((Integer) value)); //$NON-NLS-1$
