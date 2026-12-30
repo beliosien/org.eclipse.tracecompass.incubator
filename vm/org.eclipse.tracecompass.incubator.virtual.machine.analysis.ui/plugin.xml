@@ -28,14 +28,7 @@
             category="org.eclipse.linuxtools.tmf.ui.views.category"
             class="org.eclipse.tracecompass.incubator.virtual.machine.analysis.ui.flow.analysis.VcpuStateView"
             id="org.eclipse.tracecompass.incubator.virtual.machine.analysis.ui.boot.vcpu.state.view"
-            name="vCPU State"
-            restorable="true">
-      </view>
-      <view
-            category="org.eclipse.linuxtools.tmf.ui.views.category"
-            class="org.eclipse.tracecompass.incubator.virtual.machine.analysis.ui.flow.analysis.BootChainView"
-            id="org.eclipse.tracecompass.incubator.virtual.machine.analysis.ui.boot.chain.view"
-            name="VM Boot Chain"
+            name="VM Boot"
             restorable="true">
       </view>
    </extension>
@@ -67,13 +60,6 @@
             id="org.eclipse.tracecompass.incubator.virtual.machine.analysis.ui.boot.vcpu.state.view">
          <analysisId
                id="org.eclipse.tracecompass.incubator.virtual.machine.analysis.core.boot.vcpu.state">
-         </analysisId>
-      </output>
-      <output
-            class="org.eclipse.tracecompass.tmf.ui.analysis.TmfAnalysisViewOutput"
-            id="org.eclipse.tracecompass.incubator.virtual.machine.analysis.ui.boot.chain.view">
-         <analysisId
-               id="org.eclipse.tracecompass.incubator.virtual.machine.analysis.core.boot.chain">
          </analysisId>
       </output>
    </extension>

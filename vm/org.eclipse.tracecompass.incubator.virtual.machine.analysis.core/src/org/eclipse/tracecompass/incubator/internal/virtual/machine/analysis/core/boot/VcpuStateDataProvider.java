@@ -48,9 +48,10 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 
 /**
- * Time graph of the vCPU states: one row per vCPU, one colour per kind of
- * state, the exact exit reason in the block and the tooltip. Under each vCPU,
- * one row per guest pid with the initcalls it started on that vCPU.
+ * The VM Boot view: a row "Boot" with the boot phases, then one row per vCPU,
+ * one colour per kind of state, the exact exit reason in the block and the
+ * tooltip. Under each vCPU, one row per guest pid with the initcalls it
+ * started on that vCPU.
  *
  * @author Francois Belias
  */
@@ -74,17 +75,42 @@ public class VcpuStateDataProvider extends AbstractTimeGraphDataProvider<VcpuSta
     private static final String OTHER = "other"; //$NON-NLS-1$
     private static final String INITCALL = "initcall"; //$NON-NLS-1$
 
-    /** The legend: style key -> name shown and colour */
-    private static final Map<String, OutputElementStyle> STYLES = ImmutableMap.<String, OutputElementStyle> builder()
-            .put(GUEST, style("In guest", "#3B9C5A")) //$NON-NLS-1$ //$NON-NLS-2$
-            .put(HLT, style("HLT (waiting)", "#C8C8C8")) //$NON-NLS-1$ //$NON-NLS-2$
-            .put(IO, style("I/O: PIO and MMIO", "#F0A030")) //$NON-NLS-1$ //$NON-NLS-2$
-            .put(MEMORY, style("Memory (EPT)", "#8B5A2B")) //$NON-NLS-1$ //$NON-NLS-2$
-            .put(MSR, style("MSR", "#4A7FD0")) //$NON-NLS-1$ //$NON-NLS-2$
-            .put(PREEMPTED, style("Preempted on host", "#D03030")) //$NON-NLS-1$ //$NON-NLS-2$
-            .put(OTHER, style("Other exit", "#8E6BB8")) //$NON-NLS-1$ //$NON-NLS-2$
-            .put(INITCALL, style("Initcall", "#B8CCE8")) //$NON-NLS-1$ //$NON-NLS-2$
-            .build();
+    /** Style of a boot phase that covers several (a milestone was missing) */
+    private static final String MERGED = "merged"; //$NON-NLS-1$
+
+    /** Colour of each phase of BootChainTracker.PHASES, in the same order */
+    private static final String[] PHASE_COLORS = {
+            "#6C8EBF", //$NON-NLS-1$ libvirt
+            "#9673A6", //$NON-NLS-1$ QEMU
+            "#D79B00", //$NON-NLS-1$ firmware + GRUB
+            "#B5D99C", //$NON-NLS-1$ kernel (early)
+            "#5FA05F", //$NON-NLS-1$ kernel (initcalls)
+            "#E6A0C4", //$NON-NLS-1$ initramfs
+            "#4A90C2", //$NON-NLS-1$ systemd
+    };
+
+    /**
+     * The legend: style key -> name shown and colour. Boot phases are
+     * "phase0" to "phase6" and "merged".
+     */
+    private static final Map<String, OutputElementStyle> STYLES;
+
+    static {
+        ImmutableMap.Builder<String, OutputElementStyle> styles = ImmutableMap.builder();
+        styles.put(GUEST, style("In guest", "#3B9C5A")) //$NON-NLS-1$ //$NON-NLS-2$
+                .put(HLT, style("HLT (waiting)", "#C8C8C8")) //$NON-NLS-1$ //$NON-NLS-2$
+                .put(IO, style("I/O: PIO and MMIO", "#F0A030")) //$NON-NLS-1$ //$NON-NLS-2$
+                .put(MEMORY, style("Memory (EPT)", "#8B5A2B")) //$NON-NLS-1$ //$NON-NLS-2$
+                .put(MSR, style("MSR", "#4A7FD0")) //$NON-NLS-1$ //$NON-NLS-2$
+                .put(PREEMPTED, style("Preempted on host", "#D03030")) //$NON-NLS-1$ //$NON-NLS-2$
+                .put(OTHER, style("Other exit", "#8E6BB8")) //$NON-NLS-1$ //$NON-NLS-2$
+                .put(INITCALL, style("Initcall", "#B8CCE8")); //$NON-NLS-1$ //$NON-NLS-2$
+        for (int i = 0; i < BootChainTracker.PHASES.length; i++) {
+            styles.put("phase" + i, style("Boot: " + BootChainTracker.PHASES[i], PHASE_COLORS[i])); //$NON-NLS-1$ //$NON-NLS-2$
+        }
+        styles.put(MERGED, style("Boot: several phases (milestone missing)", "#BBBBBB")); //$NON-NLS-1$ //$NON-NLS-2$
+        STYLES = styles.build();
+    }
 
     private static OutputElementStyle style(String name, String color) {
         return new OutputElementStyle(null, ImmutableMap.of(
@@ -147,6 +173,20 @@ public class VcpuStateDataProvider extends AbstractTimeGraphDataProvider<VcpuSta
         return ExitReasonMap.getExitReasonName(value).replace("EXIT_REASON_", ""); //$NON-NLS-1$ //$NON-NLS-2$
     }
 
+    /**
+     * Style key of a boot phase: its own colour if it is one phase, grey if it
+     * covers several.
+     */
+    private static String styleOfPhase(String phase) {
+        String name = phase.replace(BootChainTracker.END_NOT_SEEN, ""); //$NON-NLS-1$
+        for (int i = 0; i < BootChainTracker.PHASES.length; i++) {
+            if (BootChainTracker.PHASES[i].equals(name)) {
+                return "phase" + i; //$NON-NLS-1$
+            }
+        }
+        return MERGED;
+    }
+
     @Override
     public String getId() {
         return ID;
@@ -158,9 +198,10 @@ public class VcpuStateDataProvider extends AbstractTimeGraphDataProvider<VcpuSta
     }
 
     /**
-     * The rows: the trace name, one row "vCPU n" per vCPU in number order, and
-     * under each vCPU one row "pid n" per guest pid that started an initcall
-     * on it (like the syscalls under a thread in Control Flow).
+     * The rows: the trace name, one row "Boot" with the boot phases, one row
+     * "vCPU n" per vCPU in number order, and under each vCPU one row "pid n"
+     * per guest pid that started an initcall on it (like the syscalls under a
+     * thread in Control Flow).
      */
     @Override
     protected TmfTreeModel<TimeGraphEntryModel> getTree(ITmfStateSystem ss, Map<String, Object> parameters,
@@ -171,6 +212,11 @@ public class VcpuStateDataProvider extends AbstractTimeGraphDataProvider<VcpuSta
 
         long rootId = getId(ITmfStateSystem.ROOT_ATTRIBUTE);
         entries.add(new TimeGraphEntryModel(rootId, -1, Collections.singletonList(getTrace().getName()), start, end));
+
+        int bootQuark = ss.optQuarkAbsolute(BootChainTracker.ATTRIBUTE);
+        if (bootQuark != ITmfStateSystem.INVALID_ATTRIBUTE) {
+            entries.add(new TimeGraphEntryModel(getId(bootQuark), rootId, Collections.singletonList("Boot"), start, end)); //$NON-NLS-1$
+        }
 
         List<Integer> vcpuQuarks = new ArrayList<>(ss.getQuarks("VCPUs", "*")); //$NON-NLS-1$ //$NON-NLS-2$
         vcpuQuarks.sort(Comparator.comparingInt(q -> Integer.parseInt(ss.getAttributeName(q))));
@@ -209,6 +255,7 @@ public class VcpuStateDataProvider extends AbstractTimeGraphDataProvider<VcpuSta
         }
         Map<Long, Integer> selected = getSelectedEntries(filter);
         Collection<Long> times = getTimes(filter, ss.getStartTime(), ss.getCurrentEndTime());
+        int bootQuark = ss.optQuarkAbsolute(BootChainTracker.ATTRIBUTE);
 
         Map<Integer, List<ITimeGraphState>> statesOfQuark = new HashMap<>();
         for (ITmfStateInterval interval : ss.query2D(selected.values(), times)) {
@@ -222,6 +269,9 @@ public class VcpuStateDataProvider extends AbstractTimeGraphDataProvider<VcpuSta
             if (value instanceof Integer) {
                 // vCPU row
                 state = new TimeGraphState(start, duration, nameOf((Integer) value), new OutputElementStyle(styleOf((Integer) value)));
+            } else if (value instanceof String && interval.getAttribute() == bootQuark) {
+                // Boot row
+                state = new TimeGraphState(start, duration, (String) value, new OutputElementStyle(styleOfPhase((String) value)));
             } else if (value instanceof String) {
                 // initcall row
                 state = new TimeGraphState(start, duration, (String) value, new OutputElementStyle(INITCALL));
@@ -257,9 +307,16 @@ public class VcpuStateDataProvider extends AbstractTimeGraphDataProvider<VcpuSta
             return new TmfModelResponse<>(null, ITmfResponse.Status.COMPLETED, CommonStatusMessage.COMPLETED);
         }
         try {
-            Object value = ss.querySingleState(time, quarks.iterator().next()).getValue();
+            int quark = quarks.iterator().next();
+            ITmfStateInterval interval = ss.querySingleState(time, quark);
+            Object value = interval.getValue();
             Map<String, String> tooltip;
-            if (value instanceof Integer) {
+            if (value instanceof String && quark == ss.optQuarkAbsolute(BootChainTracker.ATTRIBUTE)) {
+                double ms = (interval.getEndTime() - interval.getStartTime() + 1) / 1e6;
+                tooltip = ImmutableMap.of(
+                        "Phase", (String) value, //$NON-NLS-1$
+                        "Duration", String.format("%.1f ms", ms)); //$NON-NLS-1$ //$NON-NLS-2$
+            } else if (value instanceof Integer) {
                 tooltip = Collections.singletonMap("State", nameOf((Integer) value)); //$NON-NLS-1$
             } else if (value instanceof String) {
                 tooltip = Collections.singletonMap("Initcall", (String) value); //$NON-NLS-1$

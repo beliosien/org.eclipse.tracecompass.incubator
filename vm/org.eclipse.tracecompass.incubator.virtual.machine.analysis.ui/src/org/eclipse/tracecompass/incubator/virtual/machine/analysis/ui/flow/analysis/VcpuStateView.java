@@ -15,7 +15,7 @@ import org.eclipse.tracecompass.internal.provisional.tmf.ui.widgets.timegraph.Ba
 import org.eclipse.tracecompass.tmf.ui.views.timegraph.BaseDataProviderTimeGraphView;
 
 /**
- * vCPU State view: one row per vCPU, coloured by what it is doing (in the
+ * VM Boot view: boot phases, then one row per vCPU, coloured by what it is doing (in the
  * guest, out for an exit, preempted on the host). Everything comes from
  * {@link VcpuStateDataProvider}: this class only shows it.
  *

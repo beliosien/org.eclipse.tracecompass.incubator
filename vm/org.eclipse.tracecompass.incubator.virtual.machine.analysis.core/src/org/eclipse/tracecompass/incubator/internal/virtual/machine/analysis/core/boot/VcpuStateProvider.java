@@ -43,6 +43,9 @@ import org.eclipse.tracecompass.tmf.core.trace.ITmfTrace;
  * {@code "acpi_init (-> vCPU 2)"}. The host does not see when the guest moved
  * it, only that it ended elsewhere.
  *
+ * The boot phases (attribute {@code Boot}) are built on the same events by
+ * {@link BootChainTracker}.
+ *
  * Needs the events kvm_x86_exit, kvm_x86_entry, sched_switch and the tid
  * context ({@code lttng add-context -k -t tid}).
  *
@@ -96,6 +99,9 @@ public class VcpuStateProvider extends AbstractTmfStateProvider {
     /** vCPU number -> reason of its current exit, to restore after a preemption */
     private final Map<Integer, Integer> fReason = new HashMap<>();
 
+    /** The boot phases (attribute "Boot"), on the same events */
+    private final BootChainTracker fBootChain = new BootChainTracker();
+
     /**
      * Constructor
      *
@@ -108,8 +114,9 @@ public class VcpuStateProvider extends AbstractTmfStateProvider {
 
     @Override
     public int getVersion() {
-        // 2: initcalls added, 3: initcalls under the vCPU that started them
-        return 3;
+        // 2: initcalls added, 3: initcalls under the vCPU that started them,
+        // 4: boot phases
+        return 4;
     }
 
     @Override
@@ -138,6 +145,9 @@ public class VcpuStateProvider extends AbstractTmfStateProvider {
         }
         long ts = event.getTimestamp().toNanos();
         String name = event.getName();
+
+        // The boot phases look at every event (exec, MSR, hypercalls...)
+        fBootChain.handle(ss, event);
 
         if (name.equals(KVM_EXIT)) {
             Long vcpuId = field(event, "vcpu_id"); //$NON-NLS-1$
@@ -184,6 +194,15 @@ public class VcpuStateProvider extends AbstractTmfStateProvider {
 
         } else if (name.equals(HYPERCALL)) {
             handleInitcall(ss, ts, event);
+        }
+    }
+
+    @Override
+    public void done() {
+        ITmfStateSystemBuilder ss = getStateSystemBuilder();
+        if (ss != null) {
+            // Close the last boot phase
+            fBootChain.done(ss);
         }
     }
 

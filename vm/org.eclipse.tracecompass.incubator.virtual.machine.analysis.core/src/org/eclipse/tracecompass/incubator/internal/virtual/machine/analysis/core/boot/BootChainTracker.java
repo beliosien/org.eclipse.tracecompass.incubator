@@ -16,24 +16,24 @@ import java.util.List;
 import org.eclipse.jdt.annotation.Nullable;
 import org.eclipse.tracecompass.statesystem.core.ITmfStateSystemBuilder;
 import org.eclipse.tracecompass.tmf.core.event.ITmfEvent;
-import org.eclipse.tracecompass.tmf.core.statesystem.AbstractTmfStateProvider;
-import org.eclipse.tracecompass.tmf.core.statesystem.ITmfStateProvider;
-import org.eclipse.tracecompass.tmf.core.trace.ITmfTrace;
 
 /**
  * The boot chain of a VM, from {@code virsh start} to the end of the guest
- * boot, cut into phases by milestones seen in the host trace.
+ * boot, cut into phases by milestones seen in the host trace. Used by
+ * {@link VcpuStateProvider}: it gives every event to {@link #handle} and calls
+ * {@link #done} at the end of the trace.
  *
- * Attribute {@code Boot}: the name of the current phase. A phase goes from one
- * milestone found to the next one found. If a milestone is missing, the phase
- * is named after everything it covers ("firmware + GRUB + kernel (early)"):
- * nothing is guessed.
+ * Attribute {@link #ATTRIBUTE} ("Boot"): the name of the current phase. A phase
+ * goes from one milestone found to the next one found. If a milestone is
+ * missing, the phase is named after everything it covers ("firmware + GRUB +
+ * kernel (early)"): nothing is guessed.
  *
  * @author Francois Belias
  */
-public class BootChainStateProvider extends AbstractTmfStateProvider {
+public class BootChainTracker {
 
-    private static final String ID = "org.eclipse.tracecompass.incubator.virtual.machine.analysis.core.boot.chain"; //$NON-NLS-1$
+    /** Attribute of the boot phases */
+    public static final String ATTRIBUTE = "Boot"; //$NON-NLS-1$
 
     /* Milestones, in boot order (their index is their order) */
     static final int J0_VIRSH = 0;
@@ -57,6 +57,9 @@ public class BootChainStateProvider extends AbstractTmfStateProvider {
             "systemd", //$NON-NLS-1$
     };
 
+    /** Added to the last phase when the end of the boot was not seen */
+    static final String END_NOT_SEEN = " (end not seen)"; //$NON-NLS-1$
+
     /** The last milestone found, and when */
     private int fLast = NONE;
     private long fLastTime;
@@ -70,35 +73,15 @@ public class BootChainStateProvider extends AbstractTmfStateProvider {
     /** Time of the last event, to close a boot whose end was not seen */
     private long fLastEventTime;
 
-    /**
-     * Constructor
-     *
-     * @param trace
-     *            the host trace
-     */
-    public BootChainStateProvider(ITmfTrace trace) {
-        super(trace, ID);
-    }
-
-    @Override
-    public int getVersion() {
-        return 1;
-    }
-
-    @Override
-    public ITmfStateProvider getNewInstance() {
-        return new BootChainStateProvider(getTrace());
-    }
-
     // ------------------------------------------------------------------------
-    // Your part: recognise the milestones
+    // Recognising the milestones
     // ------------------------------------------------------------------------
 
     /**
      * Which milestone (J0 to J6) this event is, or NONE.
      *
-     * Each one only counts the first time: {@link #eventHandle} takes care of
-     * that, this method only says "this event looks like milestone n".
+     * Each one only counts the first time: {@link #handle} takes care of that,
+     * this method only says "this event looks like milestone n".
      */
     private static int milestoneOf(ITmfEvent event) {
         String name = event.getName();
@@ -177,7 +160,6 @@ public class BootChainStateProvider extends AbstractTmfStateProvider {
         return HypercallText.decode(a1, a2, a3);
     }
 
-
     // ------------------------------------------------------------------------
     // Field helpers
     // ------------------------------------------------------------------------
@@ -196,15 +178,18 @@ public class BootChainStateProvider extends AbstractTmfStateProvider {
     }
 
     // ------------------------------------------------------------------------
-    // Building the phases (done)
+    // Building the phases
     // ------------------------------------------------------------------------
 
-    @Override
-    protected void eventHandle(ITmfEvent event) {
-        ITmfStateSystemBuilder ss = getStateSystemBuilder();
-        if (ss == null) {
-            return;
-        }
+    /**
+     * Look at one event of the trace.
+     *
+     * @param ss
+     *            the state system being built
+     * @param event
+     *            the event
+     */
+    public void handle(ITmfStateSystemBuilder ss, ITmfEvent event) {
         long ts = event.getTimestamp().toNanos();
         fLastEventTime = ts;
 
@@ -218,19 +203,35 @@ public class BootChainStateProvider extends AbstractTmfStateProvider {
             return;
         }
         if (fLast != NONE) {
-            writePhase(ss, fLast, milestone);
+            // The phase from the last milestone to this one, written from the
+            // last milestone's time
+            int quark = ss.getQuarkAbsoluteAndAdd(ATTRIBUTE);
+            ss.modifyAttribute(fLastTime, phaseName(fLast, milestone), quark);
         }
         fLast = milestone;
         fLastTime = ts;
     }
 
     /**
-     * The phase from the last milestone found to this one, written from the
-     * last milestone's time (the next write closes it).
+     * Close the last phase, at the end of the trace.
+     *
+     * @param ss
+     *            the state system being built
      */
-    private void writePhase(ITmfStateSystemBuilder ss, int from, int to) {
-        int quark = ss.getQuarkAbsoluteAndAdd("Boot"); //$NON-NLS-1$
-        ss.modifyAttribute(fLastTime, phaseName(from, to), quark);
+    public void done(ITmfStateSystemBuilder ss) {
+        if (fLast == NONE) {
+            return;
+        }
+        int quark = ss.getQuarkAbsoluteAndAdd(ATTRIBUTE);
+        if (fEndTime > fLastTime) {
+            // The last phase ends at the last systemd-update-utmp
+            ss.modifyAttribute(fLastTime, phaseName(fLast, END), quark);
+            ss.modifyAttribute(fEndTime, (Object) null, quark);
+        } else if (fLast < END) {
+            // End not seen: say so rather than invent it
+            ss.modifyAttribute(fLastTime, phaseName(fLast, fLast + 1) + END_NOT_SEEN, quark);
+            ss.modifyAttribute(fLastEventTime, (Object) null, quark);
+        }
     }
 
     /**
@@ -243,24 +244,5 @@ public class BootChainStateProvider extends AbstractTmfStateProvider {
             parts.add(PHASES[i]);
         }
         return String.join(" + ", parts); //$NON-NLS-1$
-    }
-
-    @Override
-    public void done() {
-        ITmfStateSystemBuilder ss = getStateSystemBuilder();
-        if (ss == null || fLast == NONE) {
-            return;
-        }
-        int quark = ss.getQuarkAbsoluteAndAdd("Boot"); //$NON-NLS-1$
-        if (fEndTime > fLastTime) {
-            // The last phase ends at the last systemd-update-utmp
-            ss.modifyAttribute(fLastTime, phaseName(fLast, END), quark);
-            ss.modifyAttribute(fEndTime, (Object) null, quark);
-        } else if (fLast < END) {
-            // End not seen: say so rather than invent it
-            String name = phaseName(fLast, Math.min(fLast + 1, END)) + " (end not seen)"; //$NON-NLS-1$
-            ss.modifyAttribute(fLastTime, name, quark);
-            ss.modifyAttribute(fLastEventTime, (Object) null, quark);
-        }
     }
 }
