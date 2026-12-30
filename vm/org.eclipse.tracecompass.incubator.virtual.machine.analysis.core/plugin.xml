@@ -103,6 +103,16 @@
                class="org.eclipse.tracecompass.analysis.os.linux.core.trace.IKernelTrace">
          </tracetype>
       </module>
+      <module
+            analysis_module="org.eclipse.tracecompass.incubator.internal.virtual.machine.analysis.core.boot.BootChainAnalysis"
+            automatic="false"
+            id="org.eclipse.tracecompass.incubator.virtual.machine.analysis.core.boot.chain"
+            name="VM Boot Chain">
+         <tracetype
+               applies="true"
+               class="org.eclipse.tracecompass.analysis.os.linux.core.trace.IKernelTrace">
+         </tracetype>
+      </module>
    </extension>
    <extension
          point="org.eclipse.tracecompass.tmf.core.dataprovider">
@@ -113,6 +123,10 @@
       <dataProviderFactory
             class="org.eclipse.tracecompass.incubator.internal.virtual.machine.analysis.core.boot.VcpuStateDataProviderFactory"
             id="org.eclipse.tracecompass.incubator.virtual.machine.analysis.core.boot.vcpu.state.dataprovider">
+      </dataProviderFactory>
+      <dataProviderFactory
+            class="org.eclipse.tracecompass.incubator.internal.virtual.machine.analysis.core.boot.BootChainDataProviderFactory"
+            id="org.eclipse.tracecompass.incubator.virtual.machine.analysis.core.boot.chain.dataprovider">
       </dataProviderFactory>
    </extension>
 </plugin>
