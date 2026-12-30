@@ -10,9 +10,6 @@
  *******************************************************************************/
 package org.eclipse.tracecompass.incubator.internal.virtual.machine.analysis.core.boot;
 
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
-import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -74,36 +71,13 @@ public class BootInitcallStateProvider extends CallStackStateProvider {
         return value == null ? 0 : value;
     }
 
-    /**
-     * Turn three registers (8 bytes each, little endian) into a string, without
-     * the trailing zero bytes.
-     */
-    private static String decode(long r1, long r2, long r3) {
-        ByteBuffer buffer = ByteBuffer.allocate(24);
-        buffer.order(ByteOrder.LITTLE_ENDIAN);
-
-        buffer.putLong(r1);
-        buffer.putLong(r2);
-        buffer.putLong(r3);
-
-        byte[] bytes = buffer.array();
-
-        int length = 0;
-
-        while (length < bytes.length && bytes[length] != 0) {
-            length++;
-        }
-
-        return new String(bytes, 0, length, StandardCharsets.US_ASCII);
-    }
-
     @Override
     protected void eventHandle(ITmfEvent event) {
         if (event.getName().equals(HYPERCALL)) {
             long nr = field(event, "nr"); //$NON-NLS-1$
             if (nr == HC_NAME || nr == HC_NAME2) {
                 long addr = field(event, "a0"); //$NON-NLS-1$
-                String part = decode(field(event, "a1"), //$NON-NLS-1$
+                String part = HypercallText.decode(field(event, "a1"), //$NON-NLS-1$
                         field(event, "a2"), //$NON-NLS-1$
                         field(event, "a3")); //$NON-NLS-1$
                 if (nr == HC_NAME) {

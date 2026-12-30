@@ -36,6 +36,14 @@ import org.eclipse.tracecompass.tmf.core.trace.ITmfTrace;
  * the {@code vcpu_id} of {@code kvm_x86_entry} is wrong on our LTTng, so only
  * {@code kvm_x86_exit} tells which thread is which vCPU.
  *
+ * If the guest sends the initcall hypercalls (302, 303, 305, 306), each running
+ * initcall is also kept, to be shown on the row of the vCPU that started it:
+ * <ul>
+ * <li>{@code Initcalls/<guest pid>}: the initcall name, from its start (302) to
+ * its end (303)</li>
+ * <li>{@code Initcalls/<guest pid>/vcpu}: the vCPU that sent the 302</li>
+ * </ul>
+ *
  * Needs the events kvm_x86_exit, kvm_x86_entry, sched_switch and the tid
  * context ({@code lttng add-context -k -t tid}).
  *
@@ -53,10 +61,19 @@ public class VcpuStateProvider extends AbstractTmfStateProvider {
     private static final String KVM_EXIT = "kvm_x86_exit"; //$NON-NLS-1$
     private static final String KVM_ENTRY = "kvm_x86_entry"; //$NON-NLS-1$
     private static final String SCHED_SWITCH = "sched_switch"; //$NON-NLS-1$
+    private static final String HYPERCALL = "kvm_x86_hypercall"; //$NON-NLS-1$
     private static final String TID = "context._tid"; //$NON-NLS-1$
+
+    private static final long HC_START = 302;
+    private static final long HC_FINISH = 303;
+    private static final long HC_NAME = 305;
+    private static final long HC_NAME2 = 306;
 
     /** {@code prev_state} of a task that left the CPU while still runnable */
     private static final long TASK_RUNNING = 0;
+
+    /** Initcall address -> function name, filled by 305 and 306 */
+    private final Map<Long, String> fNames = new HashMap<>();
 
     /** Host thread id -> vCPU number, learned from kvm_x86_exit */
     private final Map<Long, Integer> fVcpuOfTid = new HashMap<>();
@@ -76,7 +93,8 @@ public class VcpuStateProvider extends AbstractTmfStateProvider {
 
     @Override
     public int getVersion() {
-        return 1;
+        // 2: initcalls added
+        return 2;
     }
 
     @Override
@@ -148,6 +166,55 @@ public class VcpuStateProvider extends AbstractTmfStateProvider {
                     setState(ss, ts, next, reason);
                 }
             }
+
+        } else if (name.equals(HYPERCALL)) {
+            handleInitcall(ss, ts, event);
+        }
+    }
+
+    /**
+     * Initcall hypercalls: 305/306 give the name of an address, 302 starts the
+     * initcall of a guest pid, 303 ends it.
+     */
+    private void handleInitcall(ITmfStateSystemBuilder ss, long ts, ITmfEvent event) {
+        Long nr = field(event, "nr"); //$NON-NLS-1$
+        Long addr = field(event, "a0"); //$NON-NLS-1$
+        if (nr == null || addr == null) {
+            return;
+        }
+        if (nr == HC_NAME || nr == HC_NAME2) {
+            Long a1 = field(event, "a1"); //$NON-NLS-1$
+            Long a2 = field(event, "a2"); //$NON-NLS-1$
+            Long a3 = field(event, "a3"); //$NON-NLS-1$
+            if (a1 == null || a2 == null || a3 == null) {
+                return;
+            }
+            String part = HypercallText.decode(a1, a2, a3);
+            if (nr == HC_NAME) {
+                fNames.put(addr, part);
+            } else {
+                fNames.merge(addr, part, String::concat);
+            }
+        } else if (nr == HC_START) {
+            // The hypercall comes right after its VMCALL exit, which told us
+            // which vCPU this thread is
+            Long pid = field(event, "a1"); //$NON-NLS-1$
+            Integer vcpu = vcpuOfTid(field(event, TID));
+            if (pid == null || vcpu == null) {
+                return;
+            }
+            String initcall = fNames.getOrDefault(addr, String.format("0x%x", addr)); //$NON-NLS-1$
+            int quark = ss.getQuarkAbsoluteAndAdd("Initcalls", String.valueOf(pid)); //$NON-NLS-1$
+            ss.modifyAttribute(ts, initcall, quark);
+            ss.modifyAttribute(ts, vcpu.intValue(), ss.getQuarkRelativeAndAdd(quark, "vcpu")); //$NON-NLS-1$
+        } else if (nr == HC_FINISH) {
+            Long pid = field(event, "a2"); //$NON-NLS-1$
+            if (pid == null) {
+                return;
+            }
+            int quark = ss.getQuarkAbsoluteAndAdd("Initcalls", String.valueOf(pid)); //$NON-NLS-1$
+            ss.modifyAttribute(ts, (Object) null, quark);
+            ss.modifyAttribute(ts, (Object) null, ss.getQuarkRelativeAndAdd(quark, "vcpu")); //$NON-NLS-1$
         }
     }
 

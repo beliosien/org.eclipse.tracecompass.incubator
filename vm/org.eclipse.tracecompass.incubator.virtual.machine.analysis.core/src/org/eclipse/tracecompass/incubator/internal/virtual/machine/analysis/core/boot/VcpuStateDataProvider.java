@@ -25,8 +25,13 @@ import org.eclipse.tracecompass.internal.tmf.core.model.filters.FetchParametersU
 import org.eclipse.tracecompass.statesystem.core.ITmfStateSystem;
 import org.eclipse.tracecompass.statesystem.core.exceptions.StateSystemDisposedException;
 import org.eclipse.tracecompass.statesystem.core.interval.ITmfStateInterval;
+import org.eclipse.tracecompass.tmf.core.dataprovider.DataProviderParameterUtils;
 import org.eclipse.tracecompass.tmf.core.model.CommonStatusMessage;
 import org.eclipse.tracecompass.tmf.core.model.IOutputStyleProvider;
+import org.eclipse.tracecompass.tmf.core.model.annotations.Annotation;
+import org.eclipse.tracecompass.tmf.core.model.annotations.AnnotationCategoriesModel;
+import org.eclipse.tracecompass.tmf.core.model.annotations.AnnotationModel;
+import org.eclipse.tracecompass.tmf.core.model.annotations.IOutputAnnotationProvider;
 import org.eclipse.tracecompass.tmf.core.model.OutputElementStyle;
 import org.eclipse.tracecompass.tmf.core.model.OutputStyleModel;
 import org.eclipse.tracecompass.tmf.core.model.StyleProperties;
@@ -54,7 +59,15 @@ import com.google.common.collect.ImmutableMap;
  * @author Francois Belias
  */
 public class VcpuStateDataProvider extends AbstractTimeGraphDataProvider<VcpuStateAnalysis, TimeGraphEntryModel>
-        implements IOutputStyleProvider {
+        implements IOutputStyleProvider, IOutputAnnotationProvider {
+
+    /** Annotation category: the initcall running on each vCPU */
+    private static final String INITCALLS = "Initcalls"; //$NON-NLS-1$
+
+    /** A translucent band over the vCPU row, with the initcall name */
+    private static final OutputElementStyle INITCALL_STYLE = new OutputElementStyle(null, ImmutableMap.of(
+            StyleProperties.COLOR, "#1E3A8A", //$NON-NLS-1$
+            StyleProperties.OPACITY, 0.25f));
 
     /** ID of this data provider, as declared in plugin.xml */
     public static final String ID = VcpuStateAnalysis.ID + ".dataprovider"; //$NON-NLS-1$
@@ -249,6 +262,64 @@ public class VcpuStateDataProvider extends AbstractTimeGraphDataProvider<VcpuSta
     public TmfModelResponse<OutputStyleModel> fetchStyle(Map<String, Object> parameters,
             @Nullable IProgressMonitor monitor) {
         return new TmfModelResponse<>(new OutputStyleModel(STYLES), ITmfResponse.Status.COMPLETED, CommonStatusMessage.COMPLETED);
+    }
+
+    @Override
+    public TmfModelResponse<AnnotationCategoriesModel> fetchAnnotationCategories(Map<String, Object> parameters,
+            @Nullable IProgressMonitor monitor) {
+        return new TmfModelResponse<>(new AnnotationCategoriesModel(Collections.singletonList(INITCALLS)),
+                ITmfResponse.Status.COMPLETED, CommonStatusMessage.COMPLETED);
+    }
+
+    /**
+     * One annotation per initcall, on the row of the vCPU that started it,
+     * from its start (302) to its end (303).
+     */
+    @Override
+    public TmfModelResponse<AnnotationModel> fetchAnnotations(Map<String, Object> parameters,
+            @Nullable IProgressMonitor monitor) {
+        ITmfStateSystem ss = getAnalysisModule().getStateSystem();
+        List<Long> times = DataProviderParameterUtils.extractTimeRequested(parameters);
+        if (ss == null || times == null || times.isEmpty()) {
+            return new TmfModelResponse<>(null, ITmfResponse.Status.FAILED, CommonStatusMessage.INCORRECT_QUERY_PARAMETERS);
+        }
+        long start = Math.max(times.get(0), ss.getStartTime());
+        long end = Math.min(times.get(times.size() - 1), ss.getCurrentEndTime());
+
+        List<Annotation> annotations = new ArrayList<>();
+        try {
+            List<Integer> initcallQuarks = ss.getQuarks("Initcalls", "*"); //$NON-NLS-1$ //$NON-NLS-2$
+            if (start <= end && !initcallQuarks.isEmpty()) {
+                for (ITmfStateInterval interval : ss.query2D(initcallQuarks, start, end)) {
+                    if (monitor != null && monitor.isCanceled()) {
+                        return new TmfModelResponse<>(null, ITmfResponse.Status.CANCELLED, CommonStatusMessage.TASK_CANCELLED);
+                    }
+                    Object initcall = interval.getValue();
+                    if (!(initcall instanceof String)) {
+                        continue; // no initcall running in this pid
+                    }
+                    // Which vCPU started it, and so which row it goes on
+                    int vcpuQuark = ss.optQuarkRelative(interval.getAttribute(), "vcpu"); //$NON-NLS-1$
+                    if (vcpuQuark == ITmfStateSystem.INVALID_ATTRIBUTE) {
+                        continue;
+                    }
+                    Object vcpu = ss.querySingleState(interval.getStartTime(), vcpuQuark).getValue();
+                    if (!(vcpu instanceof Integer)) {
+                        continue;
+                    }
+                    int rowQuark = ss.optQuarkAbsolute("VCPUs", String.valueOf(vcpu), "state"); //$NON-NLS-1$ //$NON-NLS-2$
+                    if (rowQuark == ITmfStateSystem.INVALID_ATTRIBUTE) {
+                        continue;
+                    }
+                    long duration = interval.getEndTime() - interval.getStartTime() + 1;
+                    annotations.add(new Annotation(interval.getStartTime(), duration, getId(rowQuark), (String) initcall, INITCALL_STYLE));
+                }
+            }
+        } catch (StateSystemDisposedException e) {
+            return new TmfModelResponse<>(null, ITmfResponse.Status.CANCELLED, CommonStatusMessage.TASK_CANCELLED);
+        }
+        Map<String, Collection<Annotation>> model = Collections.singletonMap(INITCALLS, annotations);
+        return new TmfModelResponse<>(new AnnotationModel(model), ITmfResponse.Status.COMPLETED, CommonStatusMessage.COMPLETED);
     }
 
     /**
