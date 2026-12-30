@@ -106,7 +106,7 @@ public class VcpuStateDataProvider extends AbstractTimeGraphDataProvider<VcpuSta
                 .put(PREEMPTED, style("Preempted on host", "#D03030")) //$NON-NLS-1$ //$NON-NLS-2$
                 .put(OTHER, style("Other exit", "#8E6BB8")) //$NON-NLS-1$ //$NON-NLS-2$
                 .put(INITCALL, style("Initcall", "#B8CCE8")) //$NON-NLS-1$ //$NON-NLS-2$
-                .put(IOCTL, style("QEMU ioctl (1 ms or more)", "#C9A0DC")); //$NON-NLS-1$ //$NON-NLS-2$
+                .put(IOCTL, style("QEMU ioctl (all VFIO, KVM if 1 ms or more)", "#C9A0DC")); //$NON-NLS-1$ //$NON-NLS-2$
         for (int i = 0; i < BootChainTracker.PHASES.length; i++) {
             styles.put("phase" + i, style("Boot: " + BootChainTracker.PHASES[i], PHASE_COLORS[i])); //$NON-NLS-1$ //$NON-NLS-2$
         }

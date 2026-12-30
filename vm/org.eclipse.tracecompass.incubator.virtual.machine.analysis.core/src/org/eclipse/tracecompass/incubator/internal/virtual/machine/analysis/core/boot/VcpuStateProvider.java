@@ -118,8 +118,8 @@ public class VcpuStateProvider extends AbstractTmfStateProvider {
     @Override
     public int getVersion() {
         // 2: initcalls added, 3: initcalls under the vCPU that started them,
-        // 4: boot phases, 5: QEMU ioctls
-        return 5;
+        // 4: boot phases, 5: QEMU ioctls, 6: every VFIO ioctl
+        return 6;
     }
 
     @Override

@@ -26,8 +26,9 @@ import com.google.common.collect.ImmutableMap;
  * {@link VcpuStateProvider}, like {@link BootChainTracker}.
  *
  * Attribute {@code QEMU ioctl/<tid>}: the name of the ioctl the QEMU thread is
- * in, from its entry to its exit. Only the ioctls of at least {@link #MIN_NS}
- * are kept: QEMU makes thousands of short ones. KVM_RUN is never kept: it is
+ * in, from its entry to its exit. Every VFIO ioctl is kept (a few hundred);
+ * the other ones only if they last at least {@link #MIN_NS}: QEMU makes
+ * thousands of short KVM ioctls. KVM_RUN is never kept: it is
  * the vCPU running the guest, the vCPU rows already show it.
  *
  * VFIO numbers 15216 to 15218 mean two things (vfio.h): on a device fd they
@@ -149,13 +150,21 @@ public class QemuIoctlTracker {
                 // The return value is the fd of a VFIO device
                 fDeviceFds.add(ret);
             }
-            if (ts - pending.fStart >= MIN_NS) {
+            if (isVfio(pending.fCmd) || ts - pending.fStart >= MIN_NS) {
                 // Written now, from its entry time (like the initcalls)
                 int quark = ss.getQuarkAbsoluteAndAdd(ATTRIBUTE, String.valueOf(tid));
                 ss.modifyAttribute(pending.fStart, nameOf(pending.fCmd, pending.fFd), quark);
                 ss.modifyAttribute(ts, (Object) null, quark);
             }
         }
+    }
+
+    /**
+     * Is this a VFIO ioctl? They are all _IO(VFIO_TYPE, n) with VFIO_TYPE =
+     * ';' (0x3B): 0x3B00 to 0x3BFF, no size bits.
+     */
+    private static boolean isVfio(long cmd) {
+        return (cmd & ~0xFFL) == 0x3B00;
     }
 
     /**
