@@ -24,6 +24,13 @@
             name="Kvm Exit Density View"
             restorable="true">
       </view>
+      <view
+            category="org.eclipse.linuxtools.tmf.ui.views.category"
+            class="org.eclipse.tracecompass.incubator.virtual.machine.analysis.ui.flow.analysis.VcpuStateView"
+            id="org.eclipse.tracecompass.incubator.virtual.machine.analysis.ui.boot.vcpu.state.view"
+            name="vCPU State"
+            restorable="true">
+      </view>
    </extension>
       <extension
          point="org.eclipse.linuxtools.tmf.core.analysis">
@@ -46,6 +53,13 @@
             id="org.eclipse.tracecompass.incubator.virtual.machine.analysis.ui.flow.analysis.kvm.density.view">
          <analysisId
                id="org.eclipse.tracecompass.incubator.internal.virtual.machine.analysis.core.flow.analysis.state.system.module">
+         </analysisId>
+      </output>
+      <output
+            class="org.eclipse.tracecompass.tmf.ui.analysis.TmfAnalysisViewOutput"
+            id="org.eclipse.tracecompass.incubator.virtual.machine.analysis.ui.boot.vcpu.state.view">
+         <analysisId
+               id="org.eclipse.tracecompass.incubator.virtual.machine.analysis.core.boot.vcpu.state">
          </analysisId>
       </output>
    </extension>
