@@ -59,24 +59,28 @@ public class VcpuStateDataProvider extends AbstractTimeGraphDataProvider<VcpuSta
     /** ID of this data provider, as declared in plugin.xml */
     public static final String ID = VcpuStateAnalysis.ID + ".dataprovider"; //$NON-NLS-1$
 
-    /* Style keys: one per colour of the view */
-    private static final String GUEST = "In guest"; //$NON-NLS-1$
-    private static final String HLT = "HLT (waiting)"; //$NON-NLS-1$
-    private static final String IO = "I/O (PIO, MMIO)"; //$NON-NLS-1$
-    private static final String MEMORY = "Memory (EPT)"; //$NON-NLS-1$
-    private static final String MSR = "MSR"; //$NON-NLS-1$
-    private static final String PREEMPTED = "Preempted on host"; //$NON-NLS-1$
-    private static final String OTHER = "Other exit"; //$NON-NLS-1$
+    /*
+     * Style keys: one per colour of the view. A key must not contain a comma:
+     * Trace Compass reads "a,b" as two styles (StyleManager), and a key it
+     * cannot find is drawn in black. The text shown is in the legend below.
+     */
+    private static final String GUEST = "guest"; //$NON-NLS-1$
+    private static final String HLT = "hlt"; //$NON-NLS-1$
+    private static final String IO = "io"; //$NON-NLS-1$
+    private static final String MEMORY = "memory"; //$NON-NLS-1$
+    private static final String MSR = "msr"; //$NON-NLS-1$
+    private static final String PREEMPTED = "preempted"; //$NON-NLS-1$
+    private static final String OTHER = "other"; //$NON-NLS-1$
 
-    /** The legend: style key -> colour */
+    /** The legend: style key -> name shown and colour */
     private static final Map<String, OutputElementStyle> STYLES = ImmutableMap.<String, OutputElementStyle> builder()
-            .put(GUEST, style(GUEST, "#3B9C5A")) //$NON-NLS-1$
-            .put(HLT, style(HLT, "#C8C8C8")) //$NON-NLS-1$
-            .put(IO, style(IO, "#F0A030")) //$NON-NLS-1$
-            .put(MEMORY, style(MEMORY, "#8B5A2B")) //$NON-NLS-1$
-            .put(MSR, style(MSR, "#4A7FD0")) //$NON-NLS-1$
-            .put(PREEMPTED, style(PREEMPTED, "#D03030")) //$NON-NLS-1$
-            .put(OTHER, style(OTHER, "#8E6BB8")) //$NON-NLS-1$
+            .put(GUEST, style("In guest", "#3B9C5A")) //$NON-NLS-1$ //$NON-NLS-2$
+            .put(HLT, style("HLT (waiting)", "#C8C8C8")) //$NON-NLS-1$ //$NON-NLS-2$
+            .put(IO, style("I/O: PIO and MMIO", "#F0A030")) //$NON-NLS-1$ //$NON-NLS-2$
+            .put(MEMORY, style("Memory (EPT)", "#8B5A2B")) //$NON-NLS-1$ //$NON-NLS-2$
+            .put(MSR, style("MSR", "#4A7FD0")) //$NON-NLS-1$ //$NON-NLS-2$
+            .put(PREEMPTED, style("Preempted on host", "#D03030")) //$NON-NLS-1$ //$NON-NLS-2$
+            .put(OTHER, style("Other exit", "#8E6BB8")) //$NON-NLS-1$ //$NON-NLS-2$
             .build();
 
     private static OutputElementStyle style(String name, String color) {
@@ -132,10 +136,10 @@ public class VcpuStateDataProvider extends AbstractTimeGraphDataProvider<VcpuSta
      */
     private static String nameOf(int value) {
         if (value == VcpuStateProvider.GUEST) {
-            return GUEST;
+            return "In guest"; //$NON-NLS-1$
         }
         if (value == VcpuStateProvider.PREEMPTED) {
-            return PREEMPTED;
+            return "Preempted on host"; //$NON-NLS-1$
         }
         return ExitReasonMap.getExitReasonName(value).replace("EXIT_REASON_", ""); //$NON-NLS-1$ //$NON-NLS-2$
     }
@@ -197,7 +201,7 @@ public class VcpuStateDataProvider extends AbstractTimeGraphDataProvider<VcpuSta
             long duration = interval.getEndTime() - start + 1;
             Object value = interval.getValue();
             ITimeGraphState state = (value instanceof Integer)
-                    ? new TimeGraphState(start, duration, null, new OutputElementStyle(styleOf((Integer) value)))
+                    ? new TimeGraphState(start, duration, nameOf((Integer) value), new OutputElementStyle(styleOf((Integer) value)))
                     : new TimeGraphState(start, duration, Integer.MIN_VALUE); // no state: nothing drawn
             statesOfQuark.computeIfAbsent(interval.getAttribute(), q -> new ArrayList<>()).add(state);
         }
