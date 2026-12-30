@@ -36,13 +36,12 @@ import org.eclipse.tracecompass.tmf.core.trace.ITmfTrace;
  * the {@code vcpu_id} of {@code kvm_x86_entry} is wrong on our LTTng, so only
  * {@code kvm_x86_exit} tells which thread is which vCPU.
  *
- * If the guest sends the initcall hypercalls (302, 303, 305, 306), each running
- * initcall is also kept, to be shown on the row of the vCPU that started it:
- * <ul>
- * <li>{@code Initcalls/<guest pid>}: the initcall name, from its start (302) to
- * its end (303)</li>
- * <li>{@code Initcalls/<guest pid>/vcpu}: the vCPU that sent the 302</li>
- * </ul>
+ * If the guest sends the initcall hypercalls (302, 303, 305, 306), each
+ * initcall is also kept under the vCPU that started it (the one that sent the
+ * 302): {@code VCPUs/<n>/initcalls/<guest pid>} = its name, from the 302 to the
+ * 303. If the 303 comes from another vCPU, the name says so:
+ * {@code "acpi_init (-> vCPU 2)"}. The host does not see when the guest moved
+ * it, only that it ended elsewhere.
  *
  * Needs the events kvm_x86_exit, kvm_x86_entry, sched_switch and the tid
  * context ({@code lttng add-context -k -t tid}).
@@ -75,6 +74,22 @@ public class VcpuStateProvider extends AbstractTmfStateProvider {
     /** Initcall address -> function name, filled by 305 and 306 */
     private final Map<Long, String> fNames = new HashMap<>();
 
+    /** An initcall seen at its 302, written when its 303 arrives */
+    private static final class Started {
+        final long fStart;
+        final String fName;
+        final int fVcpu;
+
+        Started(long start, String name, int vcpu) {
+            fStart = start;
+            fName = name;
+            fVcpu = vcpu;
+        }
+    }
+
+    /** Guest pid -> its initcall in progress */
+    private final Map<Long, Started> fRunning = new HashMap<>();
+
     /** Host thread id -> vCPU number, learned from kvm_x86_exit */
     private final Map<Long, Integer> fVcpuOfTid = new HashMap<>();
 
@@ -93,8 +108,8 @@ public class VcpuStateProvider extends AbstractTmfStateProvider {
 
     @Override
     public int getVersion() {
-        // 2: initcalls added
-        return 2;
+        // 2: initcalls added, 3: initcalls under the vCPU that started them
+        return 3;
     }
 
     @Override
@@ -204,17 +219,26 @@ public class VcpuStateProvider extends AbstractTmfStateProvider {
                 return;
             }
             String initcall = fNames.getOrDefault(addr, String.format("0x%x", addr)); //$NON-NLS-1$
-            int quark = ss.getQuarkAbsoluteAndAdd("Initcalls", String.valueOf(pid)); //$NON-NLS-1$
-            ss.modifyAttribute(ts, initcall, quark);
-            ss.modifyAttribute(ts, vcpu.intValue(), ss.getQuarkRelativeAndAdd(quark, "vcpu")); //$NON-NLS-1$
+            // Not written yet: the label depends on the vCPU of the 303
+            fRunning.put(pid, new Started(ts, initcall, vcpu));
         } else if (nr == HC_FINISH) {
             Long pid = field(event, "a2"); //$NON-NLS-1$
-            if (pid == null) {
+            Started started = pid == null ? null : fRunning.remove(pid);
+            if (started == null) {
                 return;
             }
-            int quark = ss.getQuarkAbsoluteAndAdd("Initcalls", String.valueOf(pid)); //$NON-NLS-1$
+            Integer endVcpu = vcpuOfTid(field(event, TID));
+            String label = started.fName;
+            if (endVcpu != null && endVcpu != started.fVcpu) {
+                label += " (-> vCPU " + endVcpu + ')'; //$NON-NLS-1$
+            }
+            /*
+             * Written now, from its start: allowed because nothing else wrote
+             * this attribute since the end of the previous initcall of this pid
+             */
+            int quark = ss.getQuarkAbsoluteAndAdd("VCPUs", String.valueOf(started.fVcpu), "initcalls", String.valueOf(pid)); //$NON-NLS-1$ //$NON-NLS-2$
+            ss.modifyAttribute(started.fStart, label, quark);
             ss.modifyAttribute(ts, (Object) null, quark);
-            ss.modifyAttribute(ts, (Object) null, ss.getQuarkRelativeAndAdd(quark, "vcpu")); //$NON-NLS-1$
         }
     }
 

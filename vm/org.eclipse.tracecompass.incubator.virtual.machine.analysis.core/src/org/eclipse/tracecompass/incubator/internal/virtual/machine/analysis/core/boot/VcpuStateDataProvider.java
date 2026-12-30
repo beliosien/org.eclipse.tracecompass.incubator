@@ -49,8 +49,8 @@ import com.google.common.collect.ImmutableMap;
 
 /**
  * Time graph of the vCPU states: one row per vCPU, one colour per kind of
- * state, the exact exit reason in the block and the tooltip. Below, one row per
- * guest pid with its initcalls, labelled with the vCPU that started them.
+ * state, the exact exit reason in the block and the tooltip. Under each vCPU,
+ * one row per guest pid with the initcalls it started on that vCPU.
  *
  * @author Francois Belias
  */
@@ -158,22 +158,9 @@ public class VcpuStateDataProvider extends AbstractTimeGraphDataProvider<VcpuSta
     }
 
     /**
-     * "acpi_init (vCPU 1)": the initcall name and the vCPU that started it, or
-     * the name alone if that vCPU is unknown.
-     */
-    private static String initcallLabel(ITmfStateSystem ss, ITmfStateInterval interval) throws StateSystemDisposedException {
-        String name = String.valueOf(interval.getValue());
-        int vcpuQuark = ss.optQuarkRelative(interval.getAttribute(), "vcpu"); //$NON-NLS-1$
-        if (vcpuQuark == ITmfStateSystem.INVALID_ATTRIBUTE) {
-            return name;
-        }
-        Object vcpu = ss.querySingleState(interval.getStartTime(), vcpuQuark).getValue();
-        return vcpu instanceof Integer ? name + " (vCPU " + vcpu + ')' : name; //$NON-NLS-1$
-    }
-
-    /**
-     * The rows: the trace name, one row "vCPU n" per vCPU in number order,
-     * then a group "Initcalls" with one row "pid n" per guest pid.
+     * The rows: the trace name, one row "vCPU n" per vCPU in number order, and
+     * under each vCPU one row "pid n" per guest pid that started an initcall
+     * on it (like the syscalls under a thread in Control Flow).
      */
     @Override
     protected TmfTreeModel<TimeGraphEntryModel> getTree(ITmfStateSystem ss, Map<String, Object> parameters,
@@ -189,21 +176,22 @@ public class VcpuStateDataProvider extends AbstractTimeGraphDataProvider<VcpuSta
         vcpuQuarks.sort(Comparator.comparingInt(q -> Integer.parseInt(ss.getAttributeName(q))));
         for (int vcpuQuark : vcpuQuarks) {
             int stateQuark = ss.optQuarkRelative(vcpuQuark, "state"); //$NON-NLS-1$
-            if (stateQuark != ITmfStateSystem.INVALID_ATTRIBUTE) {
-                String label = "vCPU " + ss.getAttributeName(vcpuQuark); //$NON-NLS-1$
-                entries.add(new TimeGraphEntryModel(getId(stateQuark), rootId, Collections.singletonList(label), start, end));
+            if (stateQuark == ITmfStateSystem.INVALID_ATTRIBUTE) {
+                continue;
             }
-        }
+            long vcpuId = getId(stateQuark);
+            String label = "vCPU " + ss.getAttributeName(vcpuQuark); //$NON-NLS-1$
+            entries.add(new TimeGraphEntryModel(vcpuId, rootId, Collections.singletonList(label), start, end));
 
-        int initcallsQuark = ss.optQuarkAbsolute("Initcalls"); //$NON-NLS-1$
-        if (initcallsQuark != ITmfStateSystem.INVALID_ATTRIBUTE) {
-            long groupId = getId(initcallsQuark);
-            entries.add(new TimeGraphEntryModel(groupId, rootId, Collections.singletonList("Initcalls (guest pid)"), start, end)); //$NON-NLS-1$
+            int initcallsQuark = ss.optQuarkRelative(vcpuQuark, "initcalls"); //$NON-NLS-1$
+            if (initcallsQuark == ITmfStateSystem.INVALID_ATTRIBUTE) {
+                continue;
+            }
             List<Integer> pidQuarks = new ArrayList<>(ss.getSubAttributes(initcallsQuark, false));
             pidQuarks.sort(Comparator.comparingLong(q -> Long.parseLong(ss.getAttributeName(q))));
             for (int pidQuark : pidQuarks) {
-                String label = "pid " + ss.getAttributeName(pidQuark); //$NON-NLS-1$
-                entries.add(new TimeGraphEntryModel(getId(pidQuark), groupId, Collections.singletonList(label), start, end));
+                String pid = "pid " + ss.getAttributeName(pidQuark); //$NON-NLS-1$
+                entries.add(new TimeGraphEntryModel(getId(pidQuark), vcpuId, Collections.singletonList(pid), start, end));
             }
         }
         return new TmfTreeModel<>(Collections.emptyList(), entries.build());
@@ -236,7 +224,7 @@ public class VcpuStateDataProvider extends AbstractTimeGraphDataProvider<VcpuSta
                 state = new TimeGraphState(start, duration, nameOf((Integer) value), new OutputElementStyle(styleOf((Integer) value)));
             } else if (value instanceof String) {
                 // initcall row
-                state = new TimeGraphState(start, duration, initcallLabel(ss, interval), new OutputElementStyle(INITCALL));
+                state = new TimeGraphState(start, duration, (String) value, new OutputElementStyle(INITCALL));
             } else {
                 state = new TimeGraphState(start, duration, Integer.MIN_VALUE); // no state: nothing drawn
             }
@@ -269,13 +257,12 @@ public class VcpuStateDataProvider extends AbstractTimeGraphDataProvider<VcpuSta
             return new TmfModelResponse<>(null, ITmfResponse.Status.COMPLETED, CommonStatusMessage.COMPLETED);
         }
         try {
-            ITmfStateInterval interval = ss.querySingleState(time, quarks.iterator().next());
-            Object value = interval.getValue();
+            Object value = ss.querySingleState(time, quarks.iterator().next()).getValue();
             Map<String, String> tooltip;
             if (value instanceof Integer) {
                 tooltip = Collections.singletonMap("State", nameOf((Integer) value)); //$NON-NLS-1$
             } else if (value instanceof String) {
-                tooltip = Collections.singletonMap("Initcall", initcallLabel(ss, interval)); //$NON-NLS-1$
+                tooltip = Collections.singletonMap("Initcall", (String) value); //$NON-NLS-1$
             } else {
                 tooltip = Collections.emptyMap();
             }
