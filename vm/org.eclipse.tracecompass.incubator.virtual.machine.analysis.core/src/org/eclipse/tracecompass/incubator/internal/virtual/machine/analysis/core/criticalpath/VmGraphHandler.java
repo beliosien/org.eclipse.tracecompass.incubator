@@ -10,11 +10,12 @@
  *******************************************************************************/
 package org.eclipse.tracecompass.incubator.internal.virtual.machine.analysis.core.criticalpath;
 
-import java.util.ArrayDeque;
-import java.util.Deque;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.PriorityQueue;
+import java.util.Queue;
 
 import org.eclipse.jdt.annotation.NonNull;
 import org.eclipse.jdt.annotation.Nullable;
@@ -60,13 +61,18 @@ public class VmGraphHandler extends AbstractTraceEventHandler {
 
     /** The disk rows are not threads: they get ids that no thread can have */
     private static final int FIRST_DISK_ID = -1000;
+    /** The ids of the rows go down: the first row created has the highest one */
+    private static final Comparator<OsWorker> FIRST_ROW_FIRST = (a, b) -> Integer.compare(b.getHostThread().getTid(), a.getHostThread().getTid());
 
     private final OsExecutionGraphProvider fProvider;
 
     /** Requests that the disk is working on, and the row of each one */
     private final Map<String, OsWorker> fInFlight = new HashMap<>();
-    /** Rows without a request, by device: a row holds one request at a time */
-    private final Map<String, Deque<OsWorker>> fFreeRows = new HashMap<>();
+    /**
+     * Rows without a request, by device: a row holds one request at a time. The
+     * first row comes first, so that requests sent one by one share the same row
+     */
+    private final Map<String, Queue<OsWorker>> fFreeRows = new HashMap<>();
     /** Number of rows created, by device */
     private final Map<String, Integer> fNbRows = new HashMap<>();
     /** End of the last request, by CPU, until this CPU wakes up a thread */
@@ -149,7 +155,7 @@ public class VmGraphHandler extends AbstractTraceEventHandler {
         ITmfVertex end = graph.createVertex(disk, event.getTimestamp().toNanos());
         graph.append(end, new OSEdgeContextState(OSEdgeContextEnum.BLOCK_DEVICE));
         fCompleted.put(cpuKey(event), end);
-        fFreeRows.computeIfAbsent(device, d -> new ArrayDeque<>()).addFirst(disk);
+        fFreeRows.computeIfAbsent(device, d -> new PriorityQueue<>(FIRST_ROW_FIRST)).add(disk);
     }
 
     /** First wake-up after the end of a request: the path goes from the disk to this thread. */
@@ -178,8 +184,8 @@ public class VmGraphHandler extends AbstractTraceEventHandler {
 
     /** @return a row of this device without a request, a new one if they are all busy */
     private OsWorker takeRow(ITmfEvent event, IKernelAnalysisEventLayout layout, ITmfGraph graph, String device) {
-        Deque<OsWorker> free = fFreeRows.get(device);
-        OsWorker row = free == null ? null : free.pollFirst();
+        Queue<OsWorker> free = fFreeRows.get(device);
+        OsWorker row = free == null ? null : free.poll();
         if (row != null) {
             return row;
         }
@@ -216,6 +222,10 @@ public class VmGraphHandler extends AbstractTraceEventHandler {
     private static @Nullable String requestKey(ITmfEvent event, IKernelAnalysisEventLayout layout) {
         Long sector = event.getContent().getFieldValue(Long.class, layout.fieldBlockSector());
         String device = deviceKey(event, layout);
-        return sector == null || device == null ? null : device + '/' + sector;
+        if (sector == null || device == null) {
+            return null;
+        }
+        // A flush has no sector: it can be sent as -1 and completed as 0
+        return device + '/' + Math.max(sector, 0);
     }
 }
