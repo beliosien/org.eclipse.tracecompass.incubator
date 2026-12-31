@@ -119,7 +119,7 @@
          point="org.eclipse.tracecompass.analysis.os.linux.core.graph.handler">
       <handler
             class="org.eclipse.tracecompass.incubator.internal.virtual.machine.analysis.core.criticalpath.VmGraphHandler$HandlerBuilderVm"
-            priority="20">
+            priority="7">
       </handler>
    </extension>
 </plugin>

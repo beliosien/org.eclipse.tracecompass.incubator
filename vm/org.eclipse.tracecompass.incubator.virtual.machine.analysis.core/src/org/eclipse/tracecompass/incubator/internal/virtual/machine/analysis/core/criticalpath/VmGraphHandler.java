@@ -10,32 +10,68 @@
  *******************************************************************************/
 package org.eclipse.tracecompass.incubator.internal.virtual.machine.analysis.core.criticalpath;
 
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Objects;
+
 import org.eclipse.jdt.annotation.NonNull;
+import org.eclipse.jdt.annotation.Nullable;
 import org.eclipse.tracecompass.analysis.graph.core.building.AbstractTraceEventHandler;
 import org.eclipse.tracecompass.analysis.graph.core.building.ITraceEventHandler;
+import org.eclipse.tracecompass.analysis.graph.core.graph.ITmfGraph;
+import org.eclipse.tracecompass.analysis.graph.core.graph.ITmfVertex;
 import org.eclipse.tracecompass.analysis.os.linux.core.execution.graph.IOsExecutionGraphHandlerBuilder;
 import org.eclipse.tracecompass.analysis.os.linux.core.execution.graph.OsExecutionGraphProvider;
 import org.eclipse.tracecompass.analysis.os.linux.core.execution.graph.OsWorker;
 import org.eclipse.tracecompass.analysis.os.linux.core.model.HostThread;
 import org.eclipse.tracecompass.analysis.os.linux.core.model.ProcessStatus;
 import org.eclipse.tracecompass.analysis.os.linux.core.trace.IKernelAnalysisEventLayout;
+import org.eclipse.tracecompass.internal.analysis.graph.core.graph.legacy.OSEdgeContextState;
+import org.eclipse.tracecompass.internal.analysis.graph.core.graph.legacy.OSEdgeContextState.OSEdgeContextEnum;
 import org.eclipse.tracecompass.tmf.core.event.ITmfEvent;
+import org.eclipse.tracecompass.tmf.core.event.aspect.TmfCpuAspect;
+import org.eclipse.tracecompass.tmf.core.trace.TmfTraceUtils;
 
 /**
  * Extra rules for the execution graph, so that the critical path can follow the
  * work of a VM through the host.
  *
- * It must run after the handlers of Trace Compass (see the priority in
- * plugin.xml): they build the graph, this one completes it.
+ * Rule 1, the disk: it gets its own rows in the graph, as if it was a thread.
+ *
+ * <pre>
+ * thread that sends    ──●
+ *                        │ block_rq_issue
+ * disk                   ●════════●
+ *                                 │ block_rq_complete, then sched_waking
+ * thread woken up                 ●──
+ * </pre>
+ *
+ * It must run after the Trace Compass handlers that follow the state of the
+ * threads and before the one that builds the graph (see the priority in
+ * plugin.xml).
  *
  * @author Francois Belias
  */
 public class VmGraphHandler extends AbstractTraceEventHandler {
 
-    /** prev_state of a kernel thread that sleeps until it gets work (recent kernels) */
-    private static final int STATE_IDLE = 128;
+    private static final String SCHED_WAKING = "sched_waking"; //$NON-NLS-1$
+
+    /** The disk rows are not threads: they get ids that no thread can have */
+    private static final int FIRST_DISK_ID = -1000;
 
     private final OsExecutionGraphProvider fProvider;
+
+    /** Requests that the disk is working on, and the row of each one */
+    private final Map<String, OsWorker> fInFlight = new HashMap<>();
+    /** Rows without a request, by device: a row holds one request at a time */
+    private final Map<String, Deque<OsWorker>> fFreeRows = new HashMap<>();
+    /** Number of rows created, by device */
+    private final Map<String, Integer> fNbRows = new HashMap<>();
+    /** End of the last request, by CPU, until this CPU wakes up a thread */
+    private final Map<String, ITmfVertex> fCompleted = new HashMap<>();
+    private int fNextDiskId = FIRST_DISK_ID;
 
     /**
      * Constructor
@@ -61,29 +97,125 @@ public class VmGraphHandler extends AbstractTraceEventHandler {
     @Override
     public void handleEvent(ITmfEvent event) {
         IKernelAnalysisEventLayout layout = fProvider.getEventLayout(event.getTrace());
-        if (event.getName().equals(layout.eventSchedSwitch())) {
-            handleSchedSwitch(event, layout);
+        String name = event.getName();
+        if (name.equals(layout.eventBlockRqIssue())) {
+            handleIssue(event, layout);
+        } else if (name.equals(layout.eventBlockRqComplete())) {
+            handleComplete(event, layout);
+        } else if (name.equals(SCHED_WAKING) || layout.eventsSchedWakeup().contains(name)) {
+            handleWakeup(event, layout);
+        } else if (name.equals(layout.eventSchedSwitch()) || name.equals(layout.eventIrqHandlerEntry())) {
+            // This CPU does something else: its next wake-up is not for the disk
+            fCompleted.remove(cpuKey(event));
         }
     }
 
-    /**
-     * An idle kernel thread is waiting, not preempted: Trace Compass does not
-     * know the state 128 and takes it for "waits for a CPU".
-     */
-    private void handleSchedSwitch(ITmfEvent event, IKernelAnalysisEventLayout layout) {
-        Integer prevTid = event.getContent().getFieldValue(Integer.class, layout.fieldPrevTid());
-        Integer prevState = event.getContent().getFieldValue(Integer.class, layout.fieldPrevState());
-
-        if (prevTid == null || prevState == null || prevState != STATE_IDLE) {
+    /** A thread sends a request: the path goes from this thread to the disk. */
+    private void handleIssue(ITmfEvent event, IKernelAnalysisEventLayout layout) {
+        String request = requestKey(event, layout);
+        String device = deviceKey(event, layout);
+        if (request == null || device == null) {
             return;
         }
+        ITmfGraph graph = Objects.requireNonNull(fProvider.getGraph());
+        long ts = event.getTimestamp().toNanos();
 
-        String host = event.getTrace().getHostId();
-        OsWorker worker = fProvider.getSystem().findWorker(new HostThread(host, prevTid), null);
-        if (worker == null) {
+        OsWorker disk = fInFlight.remove(request);
+        if (disk == null) {
+            disk = takeRow(event, layout, graph, device);
+        }
+        fInFlight.put(request, disk);
+        // Until now the disk waited for work
+        ITmfVertex start = graph.createVertex(disk, ts);
+        graph.append(start, new OSEdgeContextState(OSEdgeContextEnum.BLOCKED));
+
+        OsWorker sender = getCurrentThread(event);
+        if (sender != null) {
+            ITmfVertex send = graph.createVertex(sender, ts);
+            graph.append(send, new OSEdgeContextState(OSEdgeContextEnum.RUNNING));
+            graph.edgeVertical(send, start, new OSEdgeContextState(OSEdgeContextEnum.DEFAULT), null);
+        }
+    }
+
+    /** The disk is done: keep the end of its work for the wake-up that follows. */
+    private void handleComplete(ITmfEvent event, IKernelAnalysisEventLayout layout) {
+        String request = requestKey(event, layout);
+        String device = deviceKey(event, layout);
+        OsWorker disk = request == null ? null : fInFlight.remove(request);
+        if (disk == null || device == null) {
             return;
         }
+        ITmfGraph graph = Objects.requireNonNull(fProvider.getGraph());
+        ITmfVertex end = graph.createVertex(disk, event.getTimestamp().toNanos());
+        graph.append(end, new OSEdgeContextState(OSEdgeContextEnum.BLOCK_DEVICE));
+        fCompleted.put(cpuKey(event), end);
+        fFreeRows.computeIfAbsent(device, d -> new ArrayDeque<>()).addFirst(disk);
+    }
 
-        worker.setStatus(ProcessStatus.WAIT_BLOCKED);
+    /** First wake-up after the end of a request: the path goes from the disk to this thread. */
+    private void handleWakeup(ITmfEvent event, IKernelAnalysisEventLayout layout) {
+        String cpu = cpuKey(event);
+        ITmfVertex end = fCompleted.get(cpu);
+        Integer tid = event.getContent().getFieldValue(Integer.class, layout.fieldTid());
+        if (end == null || tid == null) {
+            return;
+        }
+        OsWorker target = fProvider.getSystem().findWorker(new HostThread(event.getTrace().getHostId(), tid), null);
+        // The Trace Compass handler has just changed it from "blocked" to "waits for a CPU"
+        if (target == null || target.getStatus() != ProcessStatus.WAIT_CPU) {
+            return;
+        }
+        fCompleted.remove(cpu);
+
+        ITmfGraph graph = Objects.requireNonNull(fProvider.getGraph());
+        ITmfVertex wakeup = graph.createVertex(target, event.getTimestamp().toNanos());
+        graph.append(wakeup, new OSEdgeContextState(OSEdgeContextEnum.BLOCKED));
+        graph.edgeVertical(end, wakeup, new OSEdgeContextState(OSEdgeContextEnum.DEFAULT), null);
+        // The previous status becomes "waits for a CPU" too, so that the graph
+        // handler, called next, does not add a second cause for this wake-up
+        target.setStatus(ProcessStatus.WAIT_CPU);
+    }
+
+    /** @return a row of this device without a request, a new one if they are all busy */
+    private OsWorker takeRow(ITmfEvent event, IKernelAnalysisEventLayout layout, ITmfGraph graph, String device) {
+        Deque<OsWorker> free = fFreeRows.get(device);
+        OsWorker row = free == null ? null : free.pollFirst();
+        if (row != null) {
+            return row;
+        }
+        int number = fNbRows.merge(device, 1, Integer::sum);
+        long dev = Objects.requireNonNull(event.getContent().getFieldValue(Long.class, layout.fieldBlockDeviceId()));
+        // Same split as the kernel: major number, then 20 bits of minor number
+        String name = "disk " + (dev >> 20) + ':' + (dev & 0xFFFFF) + (number == 1 ? "" : " #" + number); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
+        long start = fProvider.getStartTime();
+        row = new OsWorker(new HostThread(event.getTrace().getHostId(), fNextDiskId--), name, start);
+        graph.add(graph.createVertex(row, start));
+        return row;
+    }
+
+    private @Nullable OsWorker getCurrentThread(ITmfEvent event) {
+        Integer cpu = getCpu(event);
+        OsWorker worker = cpu == null ? null : fProvider.getSystem().getWorkerOnCpu(event.getTrace().getHostId(), cpu);
+        // Not the idle thread
+        return worker == null || worker.getHostThread().getTid() == 0 ? null : worker;
+    }
+
+    private static @Nullable Integer getCpu(ITmfEvent event) {
+        return TmfTraceUtils.resolveIntEventAspectOfClassForEvent(event.getTrace(), TmfCpuAspect.class, event);
+    }
+
+    private static String cpuKey(ITmfEvent event) {
+        return event.getTrace().getHostId() + '/' + getCpu(event);
+    }
+
+    private static @Nullable String deviceKey(ITmfEvent event, IKernelAnalysisEventLayout layout) {
+        Long dev = event.getContent().getFieldValue(Long.class, layout.fieldBlockDeviceId());
+        return dev == null ? null : event.getTrace().getHostId() + '/' + dev;
+    }
+
+    private static @Nullable String requestKey(ITmfEvent event, IKernelAnalysisEventLayout layout) {
+        Long sector = event.getContent().getFieldValue(Long.class, layout.fieldBlockSector());
+        String device = deviceKey(event, layout);
+        return sector == null || device == null ? null : device + '/' + sector;
     }
 }
